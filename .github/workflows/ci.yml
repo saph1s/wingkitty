@@ -5,6 +5,7 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,7 +26,9 @@ jobs:
       - name: Restore & Build
         run: dotnet build WingKitty.slnx -c Release
 
-      - name: Run Unit & HTTP Integration Tests (MTP v2)
+      - name: Run Unit & Integration Tests (MTP v2 + PostgreSQL 18 Testcontainers)
+        env:
+          WINGKITTY_RUN_CONTAINER_TESTS: "true"
         run: dotnet test --solution WingKitty.slnx -c Release --no-build
 
   web:
@@ -67,3 +70,30 @@ jobs:
 
       - name: Build OCI image
         run: docker build -f deploy/Containerfile -t wingkitty:ci .
+
+  e2e-windows:
+    name: Windows Real winget.exe E2E (HTTPS)
+    runs-on: windows-latest
+    needs: [ dotnet ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Start PostgreSQL 18 on Windows
+        shell: pwsh
+        run: |
+          $pgPass = "wingkitty_e2e_pg"
+          winget install --id PostgreSQL.PostgreSQL.18 --exact --silent --accept-package-agreements --accept-source-agreements --override "--unattendedmodeui none --mode unattended --superpassword $pgPass --servicename postgresql-18 --serverport 5432"
+          $pgBin = "C:\Program Files\PostgreSQL\18\bin"
+          $env:PGPASSWORD = $pgPass
+          & "$pgBin\createdb.exe" -U postgres -h localhost -p 5432 wingkitty_e2e
+
+      - name: Run Real winget.exe E2E Harness
+        shell: pwsh
+        run: |
+          .\tests\WingKitty.E2E.Windows\Run-WinGetE2E.ps1 `
+            -ConnectionString "Host=localhost;Port=5432;Database=wingkitty_e2e;Username=postgres;Password=wingkitty_e2e_pg"

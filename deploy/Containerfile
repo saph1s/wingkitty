@@ -13,7 +13,10 @@ RUN corepack enable
 COPY web/package.json web/yarn.lock web/.yarnrc.yml ./
 RUN yarn install --immutable
 
-COPY web/ ./
+COPY web/nuxt.config.ts web/tsconfig.json ./
+COPY web/app/ ./app/
+COPY web/i18n/ ./i18n/
+COPY web/public/ ./public/
 RUN yarn generate
 
 # ------------------------------------------------------------------------------
@@ -57,7 +60,7 @@ RUN apt-get update \
 COPY --from=dotnet-build --chown=$APP_UID:$APP_UID /app/publish/ ./
 
 # Rootless custom corporate Root CA support (OpenSSL 3.5 / .NET 11 reads SSL_CERT_DIR without root)
-ENV ASPNETCORE_URLS=http://+:8080 \
+ENV ASPNETCORE_HTTP_PORTS=8080 \
     DOTNET_EnableDiagnostics=0 \
     SSL_CERT_DIR=/etc/wingkitty/certs:/etc/ssl/certs \
     WingKitty__Storage__LocalPath=/var/lib/wingkitty/blobs

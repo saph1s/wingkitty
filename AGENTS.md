@@ -80,8 +80,9 @@ ownership rules for **WingKitty** (for both human contributors and AI coding age
     * Generate TypeScript API clients directly from the `.NET 11` Management OpenAPI spec (`openapi-typescript` /
       `openapi-fetch`) — never hand-write duplicate API DTOs in `web/`.
 8. **Containers & Tooling (OCI-Standard Naming):**
-    * Always use container-agnostic OCI names: **`Containerfile`** (not `Dockerfile`), **`.containerignore`** (not
-      `.dockerignore`), and **`compose.yaml`** / `compose.*.yaml` (not `docker-compose.yml`).
+    * Use container-agnostic OCI names: **`Containerfile`** (not `Dockerfile`) and **`compose.yaml`** /
+      `compose.*.yaml` (not `docker-compose.yml`). Keep **`.dockerignore`** at the repository root (the single ignore
+      filename honored universally by Podman, Buildah, Docker BuildKit, and `docker compose` / `podman compose`).
     * All container definitions (`deploy/Containerfile`, `deploy/compose.yaml`) MUST run **rootless** and work
       identically on **Podman** and **Docker** (avoid Docker-only assumptions; document `DOCKER_HOST` for Testcontainers
       on Podman).
