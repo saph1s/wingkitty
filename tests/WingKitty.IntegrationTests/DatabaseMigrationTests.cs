@@ -9,9 +9,13 @@ namespace WingKitty.IntegrationTests;
 
 public sealed class DatabaseMigrationTests
 {
-    [Fact(Skip = "Requires a running container engine (Podman/Docker). Enable in CI or with DOCKER_HOST configured.")]
+    [Fact]
     public async Task Migrations_ApplyCleanlyOnPostgreSql18_WithUuidV7AndSeededRoles()
     {
+        Assert.SkipUnless(
+            string.Equals(Environment.GetEnvironmentVariable("WINGKITTY_RUN_CONTAINER_TESTS"), "true", StringComparison.OrdinalIgnoreCase),
+            "Set WINGKITTY_RUN_CONTAINER_TESTS=true with a running Podman/Docker engine to execute PostgreSQL 18 Testcontainers tests.");
+
         var ct = TestContext.Current.CancellationToken;
 
         await using var container = new PostgreSqlBuilder("postgres:18-alpine")

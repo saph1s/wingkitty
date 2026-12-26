@@ -39,4 +39,12 @@ public sealed class WinGetVersionTests
                 WinGetVersionComparer.Normalize("1.2.0-alpha"),
                 WinGetVersionComparer.Normalize("1.2")) < 0);
     }
+
+    [Fact]
+    public void NormalizedSortKey_IsBoundedTo256Chars_ForLongVersions()
+    {
+        var longVersion = string.Join('.', Enumerable.Range(1, 20));
+        var normalized = WinGetVersionComparer.Normalize(longVersion);
+        Assert.True(normalized.Length <= 256, $"Expected <= 256 chars, got {normalized.Length}");
+    }
 }
