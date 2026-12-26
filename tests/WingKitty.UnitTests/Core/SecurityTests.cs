@@ -44,7 +44,7 @@ public sealed class SecurityTests
                 new EnvelopeEncryptor(new MasterKekProvider(options), new EphemeralDataProtectionProvider());
             Assert.True(encryptor.HasExternalKek);
 
-            var secret = Encoding.UTF8.GetBytes("glpat-super-secret-token");
+            var secret = Encoding.UTF8.GetBytes("test-secret-payload-value");
             var encrypted = await encryptor.EncryptAsync(secret, "WatcherSecret", ct);
 
             Assert.StartsWith("wk-aes256gcm-v1:", encrypted, StringComparison.Ordinal);
