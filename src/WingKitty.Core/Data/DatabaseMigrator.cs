@@ -54,13 +54,13 @@ public static partial class DatabaseMigrator
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "PostgreSQL schema is up to date.")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "PostgreSQL schema is up to date")]
     private static partial void LogSchemaUpToDate(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Information,
         Message = "Applying {Count} pending EF Core migration(s): {Migrations}")]
     private static partial void LogApplyingMigrations(ILogger logger, int count, string migrations);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "PostgreSQL migrations applied successfully.")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "PostgreSQL migrations applied successfully")]
     private static partial void LogMigrationsApplied(ILogger logger);
 }

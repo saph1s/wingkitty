@@ -113,7 +113,7 @@ public sealed class UploadSession
     public BlobStorageProvider StorageProvider { get; set; }
     public string? ProviderUploadId { get; set; }
     public string? TempStorageKey { get; set; }
-    public string? PartsJson { get; set; }
+    public List<UploadPartRecord>? Parts { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset ExpiresAt { get; set; }
 }

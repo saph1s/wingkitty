@@ -22,6 +22,7 @@ public sealed class PqcSigningKeyProvider(
     public const string AlgMlDsa65 = "ML-DSA-65";
     public const string AlgEcdsaP384 = "ES384";
     private const string KeyEnvelopePurpose = "SigningKeyPrivate";
+    private const long SigningKeyAdvisoryLockId = 749182640192837467L;
 
     public bool IsPostQuantumSupported => MLDsa.IsSupported;
 
@@ -101,10 +102,32 @@ public sealed class PqcSigningKeyProvider(
     private async Task<SigningKey> GetOrCreateActiveKeyAsync(CancellationToken cancellationToken)
     {
         var active = await dbContext.SigningKeys
+            .OrderByDescending(k => k.CreatedAt)
             .FirstOrDefaultAsync(k => k.Status == SigningKeyStatus.Active, cancellationToken);
 
         if (active is not null)
             return active;
+
+        var useTransaction = dbContext.Database.IsRelational() && dbContext.Database.CurrentTransaction is null;
+        await using var tx = useTransaction
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (useTransaction)
+        {
+            await dbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock({SigningKeyAdvisoryLockId})",
+                cancellationToken);
+
+            active = await dbContext.SigningKeys
+                .OrderByDescending(k => k.CreatedAt)
+                .FirstOrDefaultAsync(k => k.Status == SigningKeyStatus.Active, cancellationToken);
+            if (active is not null)
+            {
+                await tx!.CommitAsync(cancellationToken);
+                return active;
+            }
+        }
 
         var now = timeProvider.GetUtcNow();
         var algorithm = ActiveAlgorithmName;
@@ -135,6 +158,10 @@ public sealed class PqcSigningKeyProvider(
 
             dbContext.SigningKeys.Add(entity);
             await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (tx is not null)
+                await tx.CommitAsync(cancellationToken);
+
             return entity;
         }
         finally

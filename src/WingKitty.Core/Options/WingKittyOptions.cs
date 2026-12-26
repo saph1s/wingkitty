@@ -29,6 +29,8 @@ public sealed class StorageOptions
     public string? XAccelPrefix { get; set; }
     public string? CdnBaseUrl { get; set; }
     public int SignedUrlTtlMinutes { get; set; } = 15;
+    public int UploadSessionTtlHours { get; set; } = 24;
+    public long MaxChunkSizeBytes { get; set; } = 128L * 1024 * 1024;
     public S3StorageOptions S3 { get; set; } = new();
 }
 
@@ -53,10 +55,25 @@ public sealed class SecurityOptions
 public sealed class NetworkOptions
 {
     public bool AirGap { get; set; }
+
+    /// <summary>
+    /// Trusted reverse-proxy CIDR ranges allowed to supply X-Forwarded-For / X-Forwarded-Proto.
+    /// Restrict to your exact reverse-proxy / ingress CIDR in production deployments.
+    /// </summary>
+    public string[] KnownProxyNetworks { get; set; } =
+    [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "fc00::/7",
+    ];
 }
 
 public sealed class AuthOptions
 {
+    public string BootstrapAdminUsername { get; set; } = "admin";
+    public string? BootstrapAdminPassword { get; set; }
+    public int SessionCookieExpireHours { get; set; } = 12;
     public OidcOptions Oidc { get; set; } = new();
 }
 
@@ -68,10 +85,12 @@ public sealed class OidcOptions
     public string? ClientSecret { get; set; }
     public string GroupsClaim { get; set; } = "groups";
     public string UsernameClaim { get; set; } = "preferred_username";
+    public string? AdminGroup { get; set; }
 }
 
 public sealed class ObservabilityOptions
 {
+    public bool EnableOpenApi { get; set; }
     public SentryOptions Sentry { get; set; } = new();
 }
 

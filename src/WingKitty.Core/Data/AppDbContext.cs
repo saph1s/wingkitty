@@ -42,6 +42,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         base.OnModelCreating(modelBuilder);
 
         modelBuilder.HasPostgresExtension("pg_trgm");
+        modelBuilder.HasPostgresExtension("citext");
 
         ConfigureFeeds(modelBuilder);
         ConfigurePackages(modelBuilder);
@@ -116,7 +117,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.ToTable("packages");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
-            entity.Property(x => x.PackageIdentifier).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.PackageIdentifier).HasColumnType("citext").HasMaxLength(128).IsRequired();
             entity.Property(x => x.DefaultName).HasMaxLength(256).IsRequired();
             entity.Property(x => x.DefaultPublisher).HasMaxLength(256).IsRequired();
             entity.Property(x => x.IconBlobSha256).HasMaxLength(64);
@@ -187,11 +188,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.ProductCode).HasMaxLength(255);
             entity.Property(x => x.UpgradeCode).HasMaxLength(255);
             entity.Property(x => x.PackageFamilyName).HasMaxLength(255);
-            entity.Property(x => x.ArpEntriesJson).HasColumnType("jsonb");
-            entity.Property(x => x.ExpectedReturnCodesJson).HasColumnType("jsonb");
-            entity.Property(x => x.SwitchesJson).HasColumnType("jsonb");
+            entity.ComplexCollection(x => x.ArpEntries, json => json.ToJson("ArpEntriesJson"));
+            entity.ComplexCollection(x => x.ExpectedReturnCodes, json => json.ToJson("ExpectedReturnCodesJson"));
+            entity.ComplexProperty(x => x.Switches, json => json.ToJson("SwitchesJson"));
             entity.Property(x => x.DependenciesJson).HasColumnType("jsonb");
-            entity.Property(x => x.AuthenticodeJson).HasColumnType("jsonb");
+            entity.ComplexProperty(x => x.Authenticode, json => json.ToJson("AuthenticodeJson"));
             entity.Property(x => x.ScanStatus).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.LinkHealthStatus).HasConversion<string>().HasMaxLength(32);
             entity.HasIndex(x => x.ProductCode);
@@ -228,7 +229,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.ToTable("users");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
-            entity.Property(x => x.Username).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Username).HasColumnType("citext").HasMaxLength(128).IsRequired();
             entity.Property(x => x.Email).HasMaxLength(256);
             entity.Property(x => x.DisplayName).HasMaxLength(256);
             entity.Property(x => x.ExternalId).HasMaxLength(256);
@@ -245,7 +246,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.ToTable("groups");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
-            entity.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Name).HasColumnType("citext").HasMaxLength(128).IsRequired();
             entity.Property(x => x.Description).HasMaxLength(512);
             entity.Property(x => x.ExternalId).HasMaxLength(256);
             entity.Property(x => x.IdentitySource).HasConversion<string>().HasMaxLength(32);
@@ -275,7 +276,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.ToTable("roles");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
-            entity.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Name).HasColumnType("citext").HasMaxLength(128).IsRequired();
             entity.Property(x => x.Description).HasMaxLength(512);
             entity.HasIndex(x => x.Name).IsUnique();
         });
@@ -352,7 +353,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         {
             entity.ToTable("profile_items");
             entity.HasKey(x => new { x.ProfileId, x.PackageIdentifier });
-            entity.Property(x => x.PackageIdentifier).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.PackageIdentifier).HasColumnType("citext").HasMaxLength(128).IsRequired();
             entity.Property(x => x.PinnedVersion).HasMaxLength(128);
             entity.Property(x => x.Scope).HasMaxLength(32);
             entity.HasOne(x => x.Profile)
@@ -424,7 +425,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.StorageProvider).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.ProviderUploadId).HasMaxLength(256);
             entity.Property(x => x.TempStorageKey).HasMaxLength(512);
-            entity.Property(x => x.PartsJson).HasColumnType("jsonb");
+            entity.ComplexCollection(x => x.Parts, json => json.ToJson("PartsJson"));
             entity.HasIndex(x => x.ExpiresAt);
         });
 

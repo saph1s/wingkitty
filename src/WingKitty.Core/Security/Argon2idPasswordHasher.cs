@@ -14,7 +14,11 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher
     private const int HashBytes = 32;
     private const int MemorySizeKb = 65536;
     private const int Iterations = 3;
+
     private const int DegreeOfParallelism = 4;
+
+    // Cap concurrent 64 MiB Argon2id evaluations to protect container memory under auth floods.
+    private static readonly SemaphoreSlim ConcurrencyGate = new(8, 8);
 
     public string HashPassword(string password)
     {
@@ -33,8 +37,12 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher
             return false;
 
         var parts = encodedHash.Split('$', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 5 || !string.Equals(parts[0], "argon2id", StringComparison.Ordinal))
+        if (parts.Length != 5 ||
+            !string.Equals(parts[0], "argon2id", StringComparison.Ordinal) ||
+            !string.Equals(parts[1], "v=19", StringComparison.Ordinal))
+        {
             return false;
+        }
 
         var memory = 0;
         var iterations = 0;
@@ -55,8 +63,12 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher
             }
         }
 
-        if (memory <= 0 || iterations <= 0 || parallelism <= 0)
+        if (memory is <= 0 or > 512 * 1024 ||
+            iterations is <= 0 or > 20 ||
+            parallelism is <= 0 or > 16)
+        {
             return false;
+        }
 
         try
         {
@@ -79,14 +91,22 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher
         int parallelism,
         int hashBytes)
     {
-        using var argon2 = new Argon2id(Encoding.UTF8.GetBytes(password))
+        ConcurrencyGate.Wait();
+        try
         {
-            Salt = salt,
-            MemorySize = memorySizeKb,
-            Iterations = iterations,
-            DegreeOfParallelism = parallelism,
-        };
+            using var argon2 = new Argon2id(Encoding.UTF8.GetBytes(password))
+            {
+                Salt = salt,
+                MemorySize = memorySizeKb,
+                Iterations = iterations,
+                DegreeOfParallelism = parallelism,
+            };
 
-        return argon2.GetBytes(hashBytes);
+            return argon2.GetBytes(hashBytes);
+        }
+        finally
+        {
+            ConcurrencyGate.Release();
+        }
     }
 }

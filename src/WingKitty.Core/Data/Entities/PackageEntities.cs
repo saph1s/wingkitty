@@ -73,11 +73,11 @@ public sealed class Installer
     public string? ProductCode { get; set; }
     public string? UpgradeCode { get; set; }
     public string? PackageFamilyName { get; set; }
-    public string? ArpEntriesJson { get; set; }
-    public string? ExpectedReturnCodesJson { get; set; }
-    public string? SwitchesJson { get; set; }
+    public List<InstallerArpEntryRecord>? ArpEntries { get; set; }
+    public List<InstallerExpectedReturnCodeRecord>? ExpectedReturnCodes { get; set; }
+    public InstallerSwitchesRecord? Switches { get; set; }
     public string? DependenciesJson { get; set; }
-    public string? AuthenticodeJson { get; set; }
+    public InstallerAuthenticodeRecord? Authenticode { get; set; }
     public ScanStatus ScanStatus { get; set; } = ScanStatus.Pending;
     public LinkHealthStatus LinkHealthStatus { get; set; } = LinkHealthStatus.Unknown;
     public DateTimeOffset? LastCheckedAt { get; set; }
