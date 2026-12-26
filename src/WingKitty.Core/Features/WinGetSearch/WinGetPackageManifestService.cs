@@ -1,0 +1,246 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
+using WingKitty.Core.Caching;
+using WingKitty.Core.Data;
+using WingKitty.Core.Data.Entities;
+using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Storage;
+using WingKitty.Protocol;
+using WingKitty.Protocol.Models;
+using WingKitty.Protocol.Versioning;
+
+namespace WingKitty.Core.Features.WinGetSearch;
+
+public sealed record PackageManifestQuery(
+    string PackageIdentifier,
+    WinGetApiVersion NegotiatedVersion,
+    string? VersionFilter = null,
+    string? ChannelFilter = null,
+    string? MarketFilter = null,
+    string? RequestBaseUrl = null);
+
+public sealed class WinGetPackageManifestService(
+    AppDbContext db,
+    IDownloadUrlGenerator downloadUrlGenerator,
+    HybridCache cache)
+{
+    private static readonly HybridCacheEntryOptions CacheOptions = new()
+    {
+        Expiration = TimeSpan.FromMinutes(5),
+        LocalCacheExpiration = TimeSpan.FromMinutes(1),
+    };
+
+    public async Task<PackageManifestResponse?> GetPackageManifestAsync(
+        Feed feed,
+        PackageManifestQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var targetFeeds = await WinGetFeedTargets.ResolveTargetFeedsAsync(db, feed, cancellationToken);
+        if (targetFeeds.Count == 0)
+            return null;
+
+        var trimmedId = query.PackageIdentifier.Trim();
+        var cacheTags = new HashSet<string>(StringComparer.Ordinal)
+        {
+            WingKittyCacheTags.Feed(feed.Slug),
+            WingKittyCacheTags.Package(feed.Slug, trimmedId),
+        };
+        foreach (var targetSlug in targetFeeds.Select(target => target.Slug))
+        {
+            cacheTags.Add(WingKittyCacheTags.Feed(targetSlug));
+            cacheTags.Add(WingKittyCacheTags.Package(targetSlug, trimmedId));
+        }
+
+        var cacheKey = $"wg:pkg:{feed.Slug}:{trimmedId.ToLowerInvariant()}";
+        var cached = await cache.GetOrCreateAsync(
+            cacheKey,
+            (targetFeeds, trimmedId),
+            async (state, ct) => await LoadCanonicalPackageAsync(state.targetFeeds, state.trimmedId, ct),
+            CacheOptions,
+            tags: cacheTags,
+            cancellationToken: cancellationToken);
+
+        if (cached is null || cached.Versions.Length == 0)
+            return null;
+
+        var filteredVersions = new List<ManifestVersion>();
+
+        foreach (var ver in cached.Versions)
+        {
+            if (!string.IsNullOrWhiteSpace(query.VersionFilter) &&
+                !WinGetVersionComparer.Instance.Equals(ver.Version, query.VersionFilter.Trim()))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(query.ChannelFilter) &&
+                !string.Equals(ver.Channel, query.ChannelFilter.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var manifestVersion = WinGetJsonSerializer.Deserialize<ManifestVersion>(ver.ManifestJson);
+            if (manifestVersion is null)
+                continue;
+
+            var resolvedInstallers = new List<InstallerManifest>();
+            var manifestInstallers = manifestVersion.Installers ?? [];
+
+            for (var i = 0; i < manifestInstallers.Count; i++)
+            {
+                var instManifest = manifestInstallers[i];
+                if (!string.IsNullOrWhiteSpace(query.MarketFilter) &&
+                    !WinGetMatchEvaluator.MatchesMarket(instManifest.Markets, query.MarketFilter.Trim()))
+                {
+                    continue;
+                }
+
+                var instData = MatchInstallerData(instManifest, ver.Installers, i);
+                var freshUrl = instData is not null
+                    ? await downloadUrlGenerator.GenerateInstallerUrlAsync(
+                        new DownloadUrlTarget(
+                            feed.Id,
+                            feed.DeliveryMode,
+                            cached.PackageId,
+                            ver.Version,
+                            instData.ExternalUrl,
+                            instData.BlobSha256,
+                            instData.BlobStorageKey,
+                            instData.BlobOriginalFileName),
+                        query.RequestBaseUrl,
+                        cancellationToken)
+                    : instManifest.InstallerUrl;
+
+                resolvedInstallers.Add(instManifest with
+                {
+                    InstallerUrl = freshUrl ?? instManifest.InstallerUrl,
+                });
+            }
+
+            if (manifestInstallers.Count > 0 && resolvedInstallers.Count == 0)
+                continue;
+
+            filteredVersions.Add(manifestVersion with
+            {
+                Installers = resolvedInstallers.Count > 0 ? resolvedInstallers : null,
+            });
+        }
+
+        if (filteredVersions.Count == 0)
+            return null;
+
+        var manifestData = new PackageManifestData
+        {
+            PackageIdentifier = cached.PackageIdentifier,
+            Versions = filteredVersions,
+        };
+
+        var downgraded = ManifestVersionDowngrader.DowngradeManifest(manifestData, query.NegotiatedVersion);
+        if (downgraded.Versions is not { Count: > 0 })
+            return null;
+
+        return new PackageManifestResponse
+        {
+            Data = downgraded,
+        };
+    }
+
+    private async Task<CachedPackageRecord?> LoadCanonicalPackageAsync(
+        List<ResolvedTargetFeed> targetFeeds,
+        string packageIdentifier,
+        CancellationToken cancellationToken)
+    {
+        var targetFeedIds = targetFeeds.Select(t => t.Id).ToArray();
+        var packages = await db.Packages
+            .AsNoTracking()
+            .Where(p => targetFeedIds.Contains(p.FeedId) && p.PackageIdentifier == packageIdentifier)
+            .Select(p => new
+            {
+                p.Id,
+                p.FeedId,
+                p.PackageIdentifier,
+                Versions = p.Versions
+                    .Where(v => v.Status == PackageVersionStatus.Published)
+                    .Select(v => new
+                    {
+                        v.Version,
+                        v.Channel,
+                        v.ManifestJson,
+                        Installers = v.Installers.Select(i => new CachedInstallerRecord(
+                            i.InstallerIdentifier,
+                            i.Architecture,
+                            i.InstallerSha256,
+                            i.ExternalUrl,
+                            i.BlobSha256,
+                            i.Blob != null ? i.Blob.StorageKey : null,
+                            i.Blob != null ? i.Blob.OriginalFileName : null)).ToArray(),
+                    })
+                    .ToList(),
+            })
+            .ToListAsync(cancellationToken);
+
+        var priorityMap = targetFeedIds
+            .Select((id, idx) => (id, idx))
+            .ToDictionary(x => x.id, x => x.idx);
+
+        var package = packages
+            .Where(p => p.Versions.Count > 0)
+            .OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue))
+            .FirstOrDefault();
+
+        if (package is null)
+            return null;
+
+        var orderedVersions = package.Versions
+            .OrderByDescending(v => v.Version, WinGetVersionComparer.Instance)
+            .Select(v => new CachedVersionRecord(v.Version, v.Channel, v.ManifestJson, v.Installers))
+            .ToArray();
+
+        return new CachedPackageRecord(package.Id, package.PackageIdentifier, orderedVersions);
+    }
+
+    private static CachedInstallerRecord? MatchInstallerData(
+        InstallerManifest manifest,
+        IReadOnlyList<CachedInstallerRecord> items,
+        int index)
+    {
+        if (!string.IsNullOrWhiteSpace(manifest.InstallerIdentifier))
+        {
+            var byId = items.FirstOrDefault(e =>
+                string.Equals(e.InstallerIdentifier, manifest.InstallerIdentifier, StringComparison.OrdinalIgnoreCase));
+            if (byId is not null)
+                return byId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(manifest.InstallerSha256))
+        {
+            var bySha = items.FirstOrDefault(e =>
+                string.Equals(e.InstallerSha256, manifest.InstallerSha256, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(e.Architecture, manifest.Architecture, StringComparison.OrdinalIgnoreCase));
+            if (bySha is not null)
+                return bySha;
+        }
+
+        return index >= 0 && index < items.Count ? items[index] : null;
+    }
+
+    private sealed record CachedPackageRecord(
+        Guid PackageId,
+        string PackageIdentifier,
+        CachedVersionRecord[] Versions);
+
+    private sealed record CachedVersionRecord(
+        string Version,
+        string? Channel,
+        string ManifestJson,
+        CachedInstallerRecord[] Installers);
+
+    private sealed record CachedInstallerRecord(
+        string? InstallerIdentifier,
+        string Architecture,
+        string InstallerSha256,
+        string? ExternalUrl,
+        string? BlobSha256,
+        string? BlobStorageKey,
+        string? BlobOriginalFileName);
+}
