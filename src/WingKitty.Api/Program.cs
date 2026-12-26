@@ -1,5 +1,14 @@
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using NLog;
 using NLog.Web;
 using OpenTelemetry.Metrics;
@@ -7,9 +16,19 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Scalar.AspNetCore;
 using WingKitty.Api.Endpoints;
+using WingKitty.Api.Endpoints.Downloads;
+using WingKitty.Api.Endpoints.Management;
+using WingKitty.Api.Endpoints.Management.Feeds;
+using WingKitty.Api.Endpoints.Management.Packages;
+using WingKitty.Api.Endpoints.Management.Rbac;
 using WingKitty.Api.Endpoints.System;
+using WingKitty.Api.Endpoints.Uploads;
+using WingKitty.Api.Endpoints.WinGet;
+using WingKitty.Api.Infrastructure;
+using WingKitty.Api.Middleware;
 using WingKitty.Core;
 using WingKitty.Core.Data;
+using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Options;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -40,11 +59,145 @@ if (sentryEnabled)
     });
 }
 
+var isTesting = builder.Environment.IsEnvironment("Testing");
+
 builder.Services.AddWingKittyCore(
     builder.Configuration,
-    persistDataProtectionKeys: !builder.Environment.IsEnvironment("Testing"));
+    persistDataProtectionKeys: !isTesting,
+    enableBackgroundJobs: !isTesting);
+
+// Management API JSON (camelCase + string enums); WinGet REST endpoints use isolated WinGetJsonContext.
+builder.Services.ConfigureHttpJsonOptions(json =>
+{
+    json.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+});
+
 builder.Services.AddOpenApi("v1");
+builder.Services.AddValidation();
+builder.Services.AddSingleton<IProblemDetailsWriter, ManagementValidationProblemWriter>();
 builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<WingKittyExceptionHandler>();
+
+builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
+{
+    forwarded.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    forwarded.ForwardLimit = 2;
+    foreach (var cidr in options.Network.KnownProxyNetworks.Where(c => !string.IsNullOrWhiteSpace(c)))
+    {
+        if (System.Net.IPNetwork.TryParse(cidr.Trim(), out var network))
+            forwarded.KnownIPNetworks.Add(network);
+    }
+});
+
+// Protect password verification (Argon2id 64 MiB/call) against brute-force and memory-exhaustion DoS
+builder.Services.AddRateLimiter(limiter =>
+{
+    limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    limiter.OnRejected = async (ctx, ct) =>
+    {
+        ctx.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await ctx.HttpContext.Response.WriteAsJsonAsync(
+            new ApiErrorResponse(
+                "rate_limited",
+                "Too many authentication attempts. Please wait and try again.",
+                null,
+                ctx.HttpContext.TraceIdentifier),
+            ct);
+    };
+
+    limiter.AddPolicy("auth", httpContext =>
+    {
+        var ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(ip, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 15,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true,
+        });
+    });
+});
+
+// Authentication: DataProtection-backed Cookie + optional OIDC (Authentik / Keycloak)
+var authBuilder = builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(cookie =>
+    {
+        cookie.Cookie.Name = "wingkitty.session";
+        cookie.Cookie.HttpOnly = true;
+        cookie.Cookie.SameSite = SameSiteMode.Lax;
+        cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        cookie.SlidingExpiration = true;
+        cookie.ExpireTimeSpan = TimeSpan.FromHours(Math.Clamp(options.Auth.SessionCookieExpireHours, 1, 720));
+        cookie.Events.OnRedirectToLogin = ctx =>
+        {
+            if (ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return ctx.Response.WriteAsJsonAsync(
+                    new ApiErrorResponse("unauthorized", "Authentication is required.", null, ctx.HttpContext.TraceIdentifier));
+            }
+
+            ctx.Response.Redirect(ctx.RedirectUri);
+            return Task.CompletedTask;
+        };
+    });
+
+var oidc = options.Auth.Oidc;
+if (oidc.Enabled && !string.IsNullOrWhiteSpace(oidc.Authority) && !string.IsNullOrWhiteSpace(oidc.ClientId))
+{
+    authBuilder.AddOpenIdConnect(OpenIdConnectDefaults.AuthenticationScheme, cfg =>
+    {
+        cfg.Authority = oidc.Authority;
+        cfg.ClientId = oidc.ClientId;
+        cfg.ClientSecret = oidc.ClientSecret;
+        cfg.ResponseType = OpenIdConnectResponseType.Code;
+        cfg.UsePkce = true;
+        cfg.SaveTokens = false;
+        cfg.GetClaimsFromUserInfoEndpoint = true;
+        cfg.CallbackPath = "/api/v1/auth/oidc/callback";
+        cfg.SignedOutCallbackPath = "/api/v1/auth/oidc/signout-callback";
+        cfg.Scope.Add("openid");
+        cfg.Scope.Add("profile");
+        cfg.Scope.Add("email");
+
+        cfg.Events = new OpenIdConnectEvents
+        {
+            OnTokenValidated = async ctx =>
+            {
+                var principal = ctx.Principal;
+                if (principal is null)
+                {
+                    ctx.Fail("OIDC provider returned an empty principal.");
+                    return;
+                }
+
+                var sub = principal.FindFirstValue(ClaimTypes.NameIdentifier)
+                          ?? principal.FindFirstValue("sub");
+                if (string.IsNullOrWhiteSpace(sub))
+                {
+                    ctx.Fail("OIDC token is missing required 'sub' claim.");
+                    return;
+                }
+
+                var username = principal.FindFirstValue(oidc.UsernameClaim)
+                               ?? principal.FindFirstValue(ClaimTypes.Name)
+                               ?? principal.FindFirstValue(ClaimTypes.Email)
+                               ?? sub;
+                var email = principal.FindFirstValue(ClaimTypes.Email) ?? principal.FindFirstValue("email");
+                var displayName = principal.FindFirstValue("name") ?? username;
+                var groups = ExtractGroupClaims(principal, oidc.GroupsClaim);
+
+                var authService = ctx.HttpContext.RequestServices.GetRequiredService<AuthService>();
+                var synced = await authService.SyncOidcUserAsync(
+                    sub, username, email, displayName, groups, ctx.HttpContext.RequestAborted);
+
+                ctx.Principal = AuthClaims.CreatePrincipal(synced);
+            },
+        };
+    });
+}
+
+builder.Services.AddAuthorization();
 
 var dbConnectionString = builder.Configuration.ResolveDatabaseConnectionString();
 
@@ -80,6 +233,20 @@ builder.Services.AddOpenTelemetry()
 
 // Register vertical Minimal API endpoint modules
 builder.Services.AddSingleton<IEndpointModule, SystemEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, AuthEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, RolesEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, GroupsEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, UsersEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, RoleBindingsEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, FeedsEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, FeedTokensEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, FeedOnboardingEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, PackageCatalogEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, PackageLifecycleEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, DashboardEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, UploadsEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, DownloadEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, WinGetEndpoints>();
 
 var app = builder.Build();
 
@@ -106,7 +273,19 @@ try
             return;
     }
 
+    if (!app.Environment.IsEnvironment("Testing"))
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var authService = scope.ServiceProvider.GetRequiredService<AuthService>();
+        await authService.EnsureBootstrapAdminAsync();
+    }
+
+    app.UseForwardedHeaders();
+    app.UseRateLimiter();
     app.UseExceptionHandler();
+    app.UseMiddleware<WinGetAuthMiddleware>();
+    app.UseAuthentication();
+    app.UseAuthorization();
 
     app.MapHealthChecks("/healthz", new HealthCheckOptions
     {
@@ -120,7 +299,13 @@ try
 
     app.MapPrometheusScrapingEndpoint("/metrics");
 
-    app.MapOpenApi("/openapi/{documentName}.json");
+    if (app.Environment.IsDevelopment() ||
+        app.Environment.IsEnvironment("Testing") ||
+        options.Observability.EnableOpenApi)
+    {
+        app.MapOpenApi("/openapi/{documentName}.json");
+    }
+
     if (app.Environment.IsDevelopment())
         app.MapScalarApiReference("/scalar");
 
@@ -129,7 +314,17 @@ try
 
     // Serve embedded Nuxt 4 SPA from wwwroot without intercepting API, WinGet, or ops paths
     app.UseDefaultFiles();
-    app.UseStaticFiles();
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        OnPrepareResponse = ctx =>
+        {
+            var reqPath = ctx.Context.Request.Path.Value ?? string.Empty;
+            if (reqPath.StartsWith("/_nuxt/", StringComparison.Ordinal))
+                ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            else if (ctx.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+        },
+    });
     app.MapFallback(async context =>
     {
         var path = context.Request.Path.Value ?? string.Empty;
@@ -153,6 +348,7 @@ try
             return;
         }
 
+        context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
         context.Response.ContentType = "text/html; charset=utf-8";
         await context.Response.SendFileAsync(indexPath);
     });
@@ -162,6 +358,38 @@ try
 finally
 {
     LogManager.Shutdown();
+}
+
+static IReadOnlyCollection<string> ExtractGroupClaims(ClaimsPrincipal principal, string claimType)
+{
+    var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var claim in principal.FindAll(claimType))
+    {
+        var raw = claim.Value?.Trim();
+        if (string.IsNullOrEmpty(raw))
+            continue;
+
+        if (raw.StartsWith('[') && raw.EndsWith(']'))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<string[]>(raw);
+                if (parsed is not null)
+                {
+                    results.UnionWith(parsed.Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim()));
+                    continue;
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall through and treat as single literal group name
+            }
+        }
+
+        results.Add(raw);
+    }
+
+    return results;
 }
 
 public partial class Program;
