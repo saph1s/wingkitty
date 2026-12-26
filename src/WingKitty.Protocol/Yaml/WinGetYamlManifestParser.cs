@@ -34,7 +34,10 @@ public static class WinGetYamlManifestParser
             throw new ManifestParseException("At least one YAML manifest file is required.");
 
         if (files.Count > MaxManifestFiles)
-            throw new ManifestParseException($"Too many manifest files ({files.Count}); maximum allowed is {MaxManifestFiles}.");
+        {
+            throw new ManifestParseException(
+                $"Too many manifest files ({files.Count}); maximum allowed is {MaxManifestFiles}.");
+        }
 
         var docs = new List<(string FileName, YamlMappingNode Root, string ManifestType)>();
         foreach (var file in files)
@@ -43,7 +46,10 @@ public static class WinGetYamlManifestParser
                 throw new ManifestParseException($"Manifest file '{file.FileName}' is empty.");
 
             if (file.Content.Length > MaxYamlFileChars)
-                throw new ManifestParseException($"Manifest file '{file.FileName}' exceeds maximum allowed size of {MaxYamlFileChars} characters.");
+            {
+                throw new ManifestParseException(
+                    $"Manifest file '{file.FileName}' exceeds maximum allowed size of {MaxYamlFileChars} characters.");
+            }
 
             ValidateYamlSafety(file.FileName, file.Content);
 
@@ -59,7 +65,10 @@ public static class WinGetYamlManifestParser
             }
 
             if (yaml.Documents.Count == 0 || yaml.Documents[0].RootNode is not YamlMappingNode root)
-                throw new ManifestParseException($"Manifest file '{file.FileName}' must contain a YAML mapping object.");
+            {
+                throw new ManifestParseException(
+                    $"Manifest file '{file.FileName}' must contain a YAML mapping object.");
+            }
 
             var manifestType = GetString(root, "ManifestType")?.ToLowerInvariant() ?? "singleton";
             docs.Add((file.FileName, root, manifestType));
@@ -701,14 +710,22 @@ public static class WinGetYamlManifestParser
                 {
                     case MappingStart or SequenceStart:
                         if (++depth > MaxYamlDepth)
-                            throw new ManifestParseException($"Manifest file '{fileName}' exceeds maximum YAML nesting depth.");
+                        {
+                            throw new ManifestParseException(
+                                $"Manifest file '{fileName}' exceeds maximum YAML nesting depth.");
+                        }
+
                         break;
                     case MappingEnd or SequenceEnd:
                         depth = Math.Max(0, depth - 1);
                         break;
                     case AnchorAlias:
                         if (++aliases > MaxYamlAliases)
-                            throw new ManifestParseException($"Manifest file '{fileName}' exceeds maximum allowed YAML aliases.");
+                        {
+                            throw new ManifestParseException(
+                                $"Manifest file '{fileName}' exceeds maximum allowed YAML aliases.");
+                        }
+
                         break;
                 }
             }

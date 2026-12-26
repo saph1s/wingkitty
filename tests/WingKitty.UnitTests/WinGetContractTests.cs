@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text.Json;
 using WingKitty.Core.Features.WinGetSearch;
 using WingKitty.Protocol;
@@ -90,7 +89,8 @@ public sealed class WinGetContractTests
     [InlineData("WinGet-1.4.0.yaml", "1.4.0")]
     [InlineData("WinGet-1.7.0.yaml", "1.7.0")]
     [InlineData("WinGet-1.10.0.yaml", "1.10.0")]
-    public void PackageManifestResponse_DowngradedConformsToOfficialOpenApiSchema(string schemaFile, string clientVersion)
+    public void PackageManifestResponse_DowngradedConformsToOfficialOpenApiSchema(string schemaFile,
+        string clientVersion)
     {
         var negotiated = WinGetApiVersion.Negotiate(clientVersion);
         var canonical = new PackageManifestData
@@ -184,7 +184,8 @@ public sealed class WinGetContractTests
     [InlineData("Contoso.App", "oso.A", "Substring", true)]
     [InlineData("Contoso.App", "Con*App", "Wildcard", true)]
     [InlineData("Contoso.SecureAgent", "Contoso SecurAgnt", "Fuzzy", true)]
-    public void WinGetSearch_MatchTypes_WorkAsSpecified(string candidate, string keyword, string matchType, bool expected)
+    public void WinGetSearch_MatchTypes_WorkAsSpecified(string candidate, string keyword, string matchType,
+        bool expected)
     {
         Assert.Equal(expected, WinGetMatchEvaluator.MatchesText(candidate, keyword, matchType));
     }
@@ -257,7 +258,8 @@ public sealed class WinGetContractTests
             int? minItems = null;
             HashSet<string>? enumValues = null;
 
-            CollectSchemaConstraints(schema, mergedProps, requiredProps, ref declaredType, ref itemsSchema, ref minItems, ref enumValues);
+            CollectSchemaConstraints(schema, mergedProps, requiredProps, ref declaredType, ref itemsSchema,
+                ref minItems, ref enumValues);
 
             if (declaredType is null && mergedProps.Count > 0)
                 declaredType = "object";
@@ -355,7 +357,10 @@ public sealed class WinGetContractTests
             if (TryGet(node, "allOf") is YamlSequenceNode allOf)
             {
                 foreach (var part in allOf.Children.OfType<YamlMappingNode>())
-                    CollectSchemaConstraints(part, properties, required, ref declaredType, ref itemsSchema, ref minItems, ref enumValues);
+                {
+                    CollectSchemaConstraints(
+                        part, properties, required, ref declaredType, ref itemsSchema, ref minItems, ref enumValues);
+                }
             }
 
             if (TryGet(node, "type") is YamlScalarNode typeScalar && !string.IsNullOrEmpty(typeScalar.Value))
@@ -364,8 +369,11 @@ public sealed class WinGetContractTests
             if (TryGet(node, "items") is YamlMappingNode items)
                 itemsSchema ??= items;
 
-            if (TryGet(node, "minItems") is YamlScalarNode minScalar && int.TryParse(minScalar.Value, out var parsedMin))
+            if (TryGet(node, "minItems") is YamlScalarNode minScalar &&
+                int.TryParse(minScalar.Value, out var parsedMin))
+            {
                 minItems = parsedMin;
+            }
 
             if (TryGet(node, "enum") is YamlSequenceNode enumSeq)
             {

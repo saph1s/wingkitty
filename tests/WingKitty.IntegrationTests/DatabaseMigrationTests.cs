@@ -13,7 +13,8 @@ public sealed class DatabaseMigrationTests
     public async Task Migrations_ApplyCleanlyOnPostgreSql18_WithUuidV7AndSeededRoles()
     {
         Assert.SkipUnless(
-            string.Equals(Environment.GetEnvironmentVariable("WINGKITTY_RUN_CONTAINER_TESTS"), "true", StringComparison.OrdinalIgnoreCase),
+            string.Equals(Environment.GetEnvironmentVariable("WINGKITTY_RUN_CONTAINER_TESTS"), "true",
+                StringComparison.OrdinalIgnoreCase),
             "Set WINGKITTY_RUN_CONTAINER_TESTS=true with a running Podman/Docker engine to execute PostgreSQL 18 Testcontainers tests.");
 
         var ct = TestContext.Current.CancellationToken;

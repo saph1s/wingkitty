@@ -79,7 +79,10 @@ public static class EndpointAuth
 
         var canRead = feed.AllowAnonymousCatalog || perms.Contains(Permissions.FeedRead, StringComparer.Ordinal);
         if (!canRead)
-            return (false, false, ApiErrorResults.Forbidden($"Missing required permission '{Permissions.FeedRead}'.", httpContext));
+        {
+            return (false, false,
+                ApiErrorResults.Forbidden($"Missing required permission '{Permissions.FeedRead}'.", httpContext));
+        }
 
         var includeUnpublished =
             perms.Contains(Permissions.PackageUpload, StringComparer.Ordinal) ||

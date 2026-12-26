@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -17,6 +16,7 @@ namespace WingKitty.IntegrationTests.WinGet;
 public sealed class WinGetEndpointTests
 {
     private static readonly string[] DemoTags = ["corp", "demo"];
+
     [Theory]
     [InlineData("/s/corp-prod/api/information", true, "corp-prod", null)]
     [InlineData("/s/corp-prod/t/wk_secret123/api/manifestSearch", true, "corp-prod", "wk_secret123")]
@@ -52,7 +52,8 @@ public sealed class WinGetEndpointTests
     public async Task EndToEnd_ChunkedUploadPublishAndWinGetRestFlow_WorksOnPostgreSql18()
     {
         Assert.SkipUnless(
-            string.Equals(Environment.GetEnvironmentVariable("WINGKITTY_RUN_CONTAINER_TESTS"), "true", StringComparison.OrdinalIgnoreCase),
+            string.Equals(Environment.GetEnvironmentVariable("WINGKITTY_RUN_CONTAINER_TESTS"), "true",
+                StringComparison.OrdinalIgnoreCase),
             "Set WINGKITTY_RUN_CONTAINER_TESTS=true with a running Podman/Docker engine to execute PostgreSQL 18 Testcontainers tests.");
 
         var ct = TestContext.Current.CancellationToken;
@@ -78,7 +79,11 @@ public sealed class WinGetEndpointTests
             // 1. Initial admin setup
             var setupResp = await client.PostAsJsonAsync(
                 "/api/v1/auth/setup",
-                new { username = "admin", password = "SuperSecretPassword123!", email = "admin@corp.local", displayName = "Admin" },
+                new
+                {
+                    username = "admin", password = "SuperSecretPassword123!", email = "admin@corp.local",
+                    displayName = "Admin"
+                },
                 ct);
             Assert.Equal(HttpStatusCode.Created, setupResp.StatusCode);
 
@@ -106,10 +111,15 @@ public sealed class WinGetEndpointTests
 
             var initResp = await client.PostAsJsonAsync(
                 "/api/v1/uploads/init",
-                new { feedId, fileName = "ContosoApp.msi", contentType = "application/octet-stream", expectedSizeBytes = installerBytes.Length },
+                new
+                {
+                    feedId, fileName = "ContosoApp.msi", contentType = "application/octet-stream",
+                    expectedSizeBytes = installerBytes.Length
+                },
                 ct);
             Assert.Equal(HttpStatusCode.Created, initResp.StatusCode);
-            var uploadId = (await initResp.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("uploadId").GetGuid();
+            var uploadId = (await initResp.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("uploadId")
+                .GetGuid();
 
             using (var partContent = new ByteArrayContent(installerBytes))
             {
@@ -153,28 +163,36 @@ public sealed class WinGetEndpointTests
             // 6. Unauthorized WinGet call without token -> 401 WinGetError[]
             var unauthResp = await client.GetAsync("/s/corp/api/information", ct);
             Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
-            var errors = WinGetJsonSerializer.Deserialize<IReadOnlyList<WinGetError>>(await unauthResp.Content.ReadAsStringAsync(ct));
+            var errors =
+                WinGetJsonSerializer.Deserialize<IReadOnlyList<WinGetError>>(
+                    await unauthResp.Content.ReadAsStringAsync(ct));
             Assert.NotNull(errors);
             Assert.Single(errors);
 
             // 7. WinGet GET /information
             var infoResp = await client.GetAsync($"/s/corp/t/{rawToken}/api/information", ct);
             Assert.Equal(HttpStatusCode.OK, infoResp.StatusCode);
-            var info = WinGetJsonSerializer.Deserialize<InformationResponse>(await infoResp.Content.ReadAsStringAsync(ct));
+            var info = WinGetJsonSerializer.Deserialize<InformationResponse>(
+                await infoResp.Content.ReadAsStringAsync(ct));
             Assert.Equal("WingKitty.corp", info?.Data.SourceIdentifier);
 
             // 8. WinGet POST /manifestSearch (empty -> 204; match -> 200)
-            using (var emptyReq = new StringContent("{\"Query\":{\"KeyWord\":\"DoesNotExist\",\"MatchType\":\"Substring\"}}", Encoding.UTF8, "application/json"))
+            using (var emptyReq =
+                   new StringContent("{\"Query\":{\"KeyWord\":\"DoesNotExist\",\"MatchType\":\"Substring\"}}",
+                       Encoding.UTF8, "application/json"))
             {
                 var emptyResp = await client.PostAsync($"/s/corp/t/{rawToken}/api/manifestSearch", emptyReq, ct);
                 Assert.Equal(HttpStatusCode.NoContent, emptyResp.StatusCode);
             }
 
-            using (var searchReq = new StringContent("{\"Query\":{\"KeyWord\":\"Demo\",\"MatchType\":\"Substring\"}}", Encoding.UTF8, "application/json"))
+            using (var searchReq = new StringContent("{\"Query\":{\"KeyWord\":\"Demo\",\"MatchType\":\"Substring\"}}",
+                       Encoding.UTF8, "application/json"))
             {
                 var searchResp = await client.PostAsync($"/s/corp/t/{rawToken}/api/manifestSearch", searchReq, ct);
                 Assert.Equal(HttpStatusCode.OK, searchResp.StatusCode);
-                var search = WinGetJsonSerializer.Deserialize<ManifestSearchResponse>(await searchResp.Content.ReadAsStringAsync(ct));
+                var search =
+                    WinGetJsonSerializer.Deserialize<ManifestSearchResponse>(
+                        await searchResp.Content.ReadAsStringAsync(ct));
                 Assert.NotNull(search);
                 Assert.Single(search.Data);
                 Assert.Equal("Contoso.DemoApp", search.Data[0].PackageIdentifier);
@@ -183,7 +201,9 @@ public sealed class WinGetEndpointTests
             // 9. WinGet GET /packageManifests/{id} + download via DataProtection /dl/ URL
             var manifestResp = await client.GetAsync($"/s/corp/t/{rawToken}/api/packageManifests/Contoso.DemoApp", ct);
             Assert.Equal(HttpStatusCode.OK, manifestResp.StatusCode);
-            var manifest = WinGetJsonSerializer.Deserialize<PackageManifestResponse>(await manifestResp.Content.ReadAsStringAsync(ct));
+            var manifest =
+                WinGetJsonSerializer.Deserialize<PackageManifestResponse>(
+                    await manifestResp.Content.ReadAsStringAsync(ct));
             var installerUrl = manifest?.Data?.Versions?[0].Installers?[0].InstallerUrl;
             Assert.NotNull(installerUrl);
 

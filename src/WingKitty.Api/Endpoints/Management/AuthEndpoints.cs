@@ -1,5 +1,4 @@
 using System.ComponentModel.DataAnnotations;
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -24,13 +23,18 @@ public sealed record AuthMeResponse(
     IReadOnlyList<string> GlobalPermissions);
 
 public sealed record LocalLoginRequest(
-    [property: Required, StringLength(128, MinimumLength = 1)] string Username,
-    [property: Required, StringLength(256, MinimumLength = 1)] string Password);
+    [property: Required, StringLength(128, MinimumLength = 1)]
+    string Username,
+    [property: Required, StringLength(256, MinimumLength = 1)]
+    string Password);
 
 public sealed record InitialSetupRequest(
-    [property: Required, StringLength(128, MinimumLength = 3)] string Username,
-    [property: Required, StringLength(256, MinimumLength = 10)] string Password,
-    [property: EmailAddress, StringLength(256)] string? Email,
+    [property: Required, StringLength(128, MinimumLength = 3)]
+    string Username,
+    [property: Required, StringLength(256, MinimumLength = 10)]
+    string Password,
+    [property: EmailAddress, StringLength(256)]
+    string? Email,
     [property: StringLength(256)] string? DisplayName);
 
 public sealed class AuthEndpoints : IEndpointModule
@@ -164,7 +168,11 @@ public sealed class AuthEndpoints : IEndpointModule
     {
         var user = await authService.AuthenticateLocalAsync(request.Username, request.Password, cancellationToken);
         if (user is null)
-            return ApiErrorResults.Unauthorized("Invalid username or password, or account is deactivated.", httpContext);
+        {
+            return ApiErrorResults.Unauthorized(
+                "Invalid username or password, or account is deactivated.",
+                httpContext);
+        }
 
         await SignInCookieAsync(httpContext, user, options.Value, timeProvider);
         var effective = await rbac.GetEffectivePermissionsAsync(user.Id, null, null, cancellationToken);

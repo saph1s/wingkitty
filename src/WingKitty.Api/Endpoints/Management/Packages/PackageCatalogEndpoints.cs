@@ -94,7 +94,8 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
 
         var detail = await queryService.GetPackageDetailAsync(feed, packageIdentifier, includeUnpublished, ct);
         return detail is null
-            ? ApiErrorResults.NotFound($"Package '{packageIdentifier}' was not found in feed '{feedSlug}'.", httpContext)
+            ? ApiErrorResults.NotFound($"Package '{packageIdentifier}' was not found in feed '{feedSlug}'.",
+                httpContext)
             : Results.Ok(detail);
     }
 
@@ -116,7 +117,8 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
         if (!allowed)
             return denied!;
 
-        var detail = await queryService.GetVersionDetailAsync(feed.Id, packageIdentifier, version, includeUnpublished, ct);
+        var detail =
+            await queryService.GetVersionDetailAsync(feed.Id, packageIdentifier, version, includeUnpublished, ct);
         return detail is null
             ? ApiErrorResults.NotFound($"Package version '{packageIdentifier}@{version}' was not found.", httpContext)
             : Results.Ok(detail);
@@ -139,10 +141,15 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
         if (!userId.HasValue)
             return ApiErrorResults.Unauthorized(ctx: httpContext);
 
-        var canUpload = await rbac.HasPermissionAsync(userId.Value, Permissions.PackageUpload, feed.Id, request.PackageIdentifier, ct);
-        var canPublish = await rbac.HasPermissionAsync(userId.Value, Permissions.PackagePublish, feed.Id, request.PackageIdentifier, ct);
+        var canUpload = await rbac.HasPermissionAsync(userId.Value, Permissions.PackageUpload, feed.Id,
+            request.PackageIdentifier, ct);
+        var canPublish = await rbac.HasPermissionAsync(userId.Value, Permissions.PackagePublish, feed.Id,
+            request.PackageIdentifier, ct);
         if (!canUpload && !canPublish)
-            return ApiErrorResults.Forbidden("Missing 'package.upload' or 'package.publish' permission for this package.", httpContext);
+        {
+            return ApiErrorResults.Forbidden(
+                "Missing 'package.upload' or 'package.publish' permission for this package.", httpContext);
+        }
 
         var installers = (request.Installers ?? []).Select(i => new PublishInstallerInput(
             i.Architecture,
@@ -216,10 +223,15 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             .ToArray();
 
         var preview = WinGetYamlManifestParser.Parse(yamlInputs);
-        var canUpload = await rbac.HasPermissionAsync(userId.Value, Permissions.PackageUpload, feed.Id, preview.PackageIdentifier, ct);
-        var canPublish = await rbac.HasPermissionAsync(userId.Value, Permissions.PackagePublish, feed.Id, preview.PackageIdentifier, ct);
+        var canUpload = await rbac.HasPermissionAsync(userId.Value, Permissions.PackageUpload, feed.Id,
+            preview.PackageIdentifier, ct);
+        var canPublish = await rbac.HasPermissionAsync(userId.Value, Permissions.PackagePublish, feed.Id,
+            preview.PackageIdentifier, ct);
         if (!canUpload && !canPublish)
-            return ApiErrorResults.Forbidden("Missing 'package.upload' or 'package.publish' permission for this package.", httpContext);
+        {
+            return ApiErrorResults.Forbidden(
+                "Missing 'package.upload' or 'package.publish' permission for this package.", httpContext);
+        }
 
         var created = await publishService.ImportParsedManifestAsync(
             feed,

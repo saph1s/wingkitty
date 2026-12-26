@@ -4,8 +4,10 @@ using WingKitty.Core.Data.Enums;
 namespace WingKitty.Api.Endpoints.Management.Feeds;
 
 public sealed record CreateFeedRequest(
-    [property: Required, StringLength(64, MinimumLength = 2)] string Slug,
-    [property: Required, StringLength(128, MinimumLength = 2)] string DisplayName,
+    [property: Required, StringLength(64, MinimumLength = 2)]
+    string Slug,
+    [property: Required, StringLength(128, MinimumLength = 2)]
+    string DisplayName,
     [property: StringLength(1024)] string? Description,
     FeedType FeedType = FeedType.Hosted,
     FeedAuthMode AuthMode = FeedAuthMode.UrlToken,
@@ -16,7 +18,8 @@ public sealed record CreateFeedRequest(
     string[]? AllowedCidrs = null);
 
 public sealed record UpdateFeedRequest(
-    [property: Required, StringLength(128, MinimumLength = 2)] string DisplayName,
+    [property: Required, StringLength(128, MinimumLength = 2)]
+    string DisplayName,
     [property: StringLength(1024)] string? Description,
     FeedAuthMode AuthMode = FeedAuthMode.UrlToken,
     DeliveryMode DeliveryMode = DeliveryMode.Inherit,
@@ -26,7 +29,8 @@ public sealed record UpdateFeedRequest(
     string[]? AllowedCidrs = null);
 
 public sealed record CreateFeedTokenRequest(
-    [property: Required, StringLength(128, MinimumLength = 2)] string Name,
+    [property: Required, StringLength(128, MinimumLength = 2)]
+    string Name,
     string[]? Scopes = null,
     DateTimeOffset? ExpiresAt = null);
 

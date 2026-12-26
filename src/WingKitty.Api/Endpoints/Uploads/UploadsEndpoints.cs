@@ -12,7 +12,8 @@ namespace WingKitty.Api.Endpoints.Uploads;
 
 public sealed record InitUploadRequest(
     [property: Required] Guid FeedId,
-    [property: Required, StringLength(512, MinimumLength = 1)] string FileName,
+    [property: Required, StringLength(512, MinimumLength = 1)]
+    string FileName,
     [property: StringLength(256)] string? ContentType = "application/octet-stream",
     [property: Range(0, long.MaxValue)] long ExpectedSizeBytes = 0);
 
@@ -67,7 +68,11 @@ public sealed class UploadsEndpoints : IEndpointModule
             return ApiErrorResults.Unauthorized(ctx: httpContext);
 
         if (!await rbac.HasAnyFeedScopePermissionAsync(userId.Value, Permissions.PackageUpload, request.FeedId, ct))
-            return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.PackageUpload}'.", httpContext);
+        {
+            return ApiErrorResults.Forbidden(
+                $"Missing required permission '{Permissions.PackageUpload}'.",
+                httpContext);
+        }
 
         var result = await uploadService.InitUploadAsync(
             request.FeedId,
@@ -198,7 +203,11 @@ public sealed class UploadsEndpoints : IEndpointModule
         }
 
         if (!await rbac.HasAnyFeedScopePermissionAsync(userId.Value, Permissions.PackageUpload, feedId, ct))
-            return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.PackageUpload}'.", httpContext);
+        {
+            return ApiErrorResults.Forbidden(
+                $"Missing required permission '{Permissions.PackageUpload}'.",
+                httpContext);
+        }
 
         return null;
     }

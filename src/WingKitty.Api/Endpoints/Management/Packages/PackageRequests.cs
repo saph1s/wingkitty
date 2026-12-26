@@ -5,8 +5,10 @@ using WingKitty.Protocol.Models;
 namespace WingKitty.Api.Endpoints.Management.Packages;
 
 public sealed record PublishInstallerRequest(
-    [property: Required, StringLength(32, MinimumLength = 2)] string Architecture,
-    [property: Required, StringLength(32, MinimumLength = 2)] string InstallerType,
+    [property: Required, StringLength(32, MinimumLength = 2)]
+    string Architecture,
+    [property: Required, StringLength(32, MinimumLength = 2)]
+    string InstallerType,
     [property: StringLength(64)] string? BlobSha256 = null,
     [property: StringLength(2048)] string? ExternalUrl = null,
     [property: StringLength(64)] string? InstallerSha256 = null,
@@ -26,12 +28,18 @@ public sealed record PublishInstallerRequest(
     [property: StringLength(32)] string? ElevationRequirement = null);
 
 public sealed record PublishPackageRequest(
-    [property: Required, StringLength(128, MinimumLength = 3)] string PackageIdentifier,
-    [property: Required, StringLength(128, MinimumLength = 1)] string PackageVersion,
-    [property: Required, StringLength(256, MinimumLength = 1)] string PackageName,
-    [property: Required, StringLength(256, MinimumLength = 1)] string Publisher,
-    [property: Required, StringLength(256, MinimumLength = 1)] string License,
-    [property: Required, StringLength(512, MinimumLength = 1)] string ShortDescription,
+    [property: Required, StringLength(128, MinimumLength = 3)]
+    string PackageIdentifier,
+    [property: Required, StringLength(128, MinimumLength = 1)]
+    string PackageVersion,
+    [property: Required, StringLength(256, MinimumLength = 1)]
+    string PackageName,
+    [property: Required, StringLength(256, MinimumLength = 1)]
+    string Publisher,
+    [property: Required, StringLength(256, MinimumLength = 1)]
+    string License,
+    [property: Required, StringLength(512, MinimumLength = 1)]
+    string ShortDescription,
     string? Description = null,
     [property: StringLength(20)] string? PackageLocale = "en-US",
     [property: StringLength(64)] string? Moniker = null,
@@ -45,7 +53,8 @@ public sealed record PublishPackageRequest(
     bool PublishImmediately = true);
 
 public sealed record YamlFilePayload(
-    [property: Required, StringLength(256, MinimumLength = 1)] string FileName,
+    [property: Required, StringLength(256, MinimumLength = 1)]
+    string FileName,
     [property: Required] string Content);
 
 public sealed record ImportYamlPackageRequest(

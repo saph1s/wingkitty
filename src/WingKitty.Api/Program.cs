@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using NLog;
@@ -30,6 +29,7 @@ using WingKitty.Core;
 using WingKitty.Core.Data;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Options;
+using IPNetwork = System.Net.IPNetwork;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -84,7 +84,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
     forwarded.ForwardLimit = 2;
     foreach (var cidr in options.Network.KnownProxyNetworks.Where(c => !string.IsNullOrWhiteSpace(c)))
     {
-        if (System.Net.IPNetwork.TryParse(cidr.Trim(), out var network))
+        if (IPNetwork.TryParse(cidr.Trim(), out var network))
             forwarded.KnownIPNetworks.Add(network);
     }
 });
@@ -134,7 +134,8 @@ var authBuilder = builder.Services.AddAuthentication(CookieAuthenticationDefault
             {
                 ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return ctx.Response.WriteAsJsonAsync(
-                    new ApiErrorResponse("unauthorized", "Authentication is required.", null, ctx.HttpContext.TraceIdentifier));
+                    new ApiErrorResponse("unauthorized", "Authentication is required.", null,
+                        ctx.HttpContext.TraceIdentifier));
             }
 
             ctx.Response.Redirect(ctx.RedirectUri);

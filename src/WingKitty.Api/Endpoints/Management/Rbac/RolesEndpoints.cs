@@ -78,7 +78,8 @@ public sealed class RolesEndpoints : IEndpointModule
         if (denied is not null)
             return denied;
 
-        var created = await roleService.CreateRoleAsync(userId, request.Name, request.Description, request.Permissions, ct);
+        var created =
+            await roleService.CreateRoleAsync(userId, request.Name, request.Description, request.Permissions, ct);
         return Results.Created($"/api/v1/rbac/roles/{created.Id}", created);
     }
 
@@ -95,7 +96,8 @@ public sealed class RolesEndpoints : IEndpointModule
         if (denied is not null)
             return denied;
 
-        var updated = await roleService.UpdateRoleAsync(userId, roleId, request.Name, request.Description, request.Permissions, ct);
+        var updated = await roleService.UpdateRoleAsync(userId, roleId, request.Name, request.Description,
+            request.Permissions, ct);
         return Results.Ok(updated);
     }
 

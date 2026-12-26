@@ -46,8 +46,10 @@ public sealed class StorageTests : IDisposable
         using var part2Stream = new MemoryStream(payload, 2000, payload.Length - 2000);
         using var part1Stream = new MemoryStream(payload, 0, 2000);
 
-        var part2 = await store.UploadPartAsync(init.TempStorageKey, init.UploadId, 2, part2Stream, part2Stream.Length, ct);
-        var part1 = await store.UploadPartAsync(init.TempStorageKey, init.UploadId, 1, part1Stream, part1Stream.Length, ct);
+        var part2 = await store.UploadPartAsync(init.TempStorageKey, init.UploadId, 2, part2Stream, part2Stream.Length,
+            ct);
+        var part1 = await store.UploadPartAsync(init.TempStorageKey, init.UploadId, 1, part1Stream, part1Stream.Length,
+            ct);
 
         var completed = await store.CompleteMultipartUploadAsync(
             init.TempStorageKey,
@@ -84,10 +86,7 @@ public sealed class StorageTests : IDisposable
 
         Assert.Equal(256, await bounded.ReadAsync(buf, ct));
         Assert.Equal(256, await bounded.ReadAsync(buf, ct));
-        await Assert.ThrowsAsync<PayloadTooLargeException>(async () =>
-        {
-            _ = await bounded.ReadAsync(buf, ct);
-        });
+        await Assert.ThrowsAsync<PayloadTooLargeException>(async () => { _ = await bounded.ReadAsync(buf, ct); });
     }
 
     [Fact]
@@ -185,13 +184,16 @@ public sealed class StorageTests : IDisposable
         public bool IsPostQuantumSupported => false;
         public string ActiveAlgorithmName => "ES384";
 
-        public Task<SignatureEnvelope> SignAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default) =>
+        public Task<SignatureEnvelope> SignAsync(ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult(new SignatureEnvelope("kid-1", "ES384", [1, 2, 3, 4]));
 
-        public Task<bool> VerifyAsync(ReadOnlyMemory<byte> payload, SignatureEnvelope signature, CancellationToken cancellationToken = default) =>
+        public Task<bool> VerifyAsync(ReadOnlyMemory<byte> payload, SignatureEnvelope signature,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult(true);
 
-        public Task<IReadOnlyList<PublicSigningKeyInfo>> GetPublicKeysAsync(CancellationToken cancellationToken = default) =>
+        public Task<IReadOnlyList<PublicSigningKeyInfo>> GetPublicKeysAsync(
+            CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<PublicSigningKeyInfo>>([]);
     }
 }

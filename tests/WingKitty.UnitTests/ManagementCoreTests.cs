@@ -15,35 +15,35 @@ public sealed class ManagementCoreTests
     public void YamlParser_SingletonManifest_ParsesAllCorporateFields()
     {
         var yaml = """
-            PackageIdentifier: Contoso.SecureAgent
-            PackageVersion: 2.4.1
-            PackageLocale: en-US
-            Publisher: Contoso Corp
-            PackageName: Contoso Secure Agent
-            License: Proprietary
-            ShortDescription: Enterprise security agent
-            Moniker: secure-agent
-            Tags:
-              - security
-              - enterprise
-            InstallerType: msi
-            Scope: machine
-            Installers:
-              - Architecture: x64
-                InstallerUrl: https://dl.contoso.local/agent-2.4.1.msi
-                InstallerSha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-                ProductCode: "{11111111-2222-3333-4444-555555555555}"
-                InstallerSwitches:
-                  Silent: /qn /norestart
-                AppsAndFeaturesEntries:
-                  - DisplayName: Contoso Secure Agent
-                    UpgradeCode: "{99999999-8888-7777-6666-555555555555}"
-                ExpectedReturnCodes:
-                  - InstallerReturnCode: 3010
-                    ReturnResponse: rebootRequiredToFinish
-            ManifestType: singleton
-            ManifestVersion: 1.10.0
-            """;
+                   PackageIdentifier: Contoso.SecureAgent
+                   PackageVersion: 2.4.1
+                   PackageLocale: en-US
+                   Publisher: Contoso Corp
+                   PackageName: Contoso Secure Agent
+                   License: Proprietary
+                   ShortDescription: Enterprise security agent
+                   Moniker: secure-agent
+                   Tags:
+                     - security
+                     - enterprise
+                   InstallerType: msi
+                   Scope: machine
+                   Installers:
+                     - Architecture: x64
+                       InstallerUrl: https://dl.contoso.local/agent-2.4.1.msi
+                       InstallerSha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                       ProductCode: "{11111111-2222-3333-4444-555555555555}"
+                       InstallerSwitches:
+                         Silent: /qn /norestart
+                       AppsAndFeaturesEntries:
+                         - DisplayName: Contoso Secure Agent
+                           UpgradeCode: "{99999999-8888-7777-6666-555555555555}"
+                       ExpectedReturnCodes:
+                         - InstallerReturnCode: 3010
+                           ReturnResponse: rebootRequiredToFinish
+                   ManifestType: singleton
+                   ManifestVersion: 1.10.0
+                   """;
 
         var parsed = WinGetYamlManifestParser.Parse([new YamlManifestFileInput("Contoso.SecureAgent.yaml", yaml)]);
 
@@ -69,57 +69,57 @@ public sealed class ManagementCoreTests
     public void YamlParser_MultiFileManifest_InheritsRootInstallerDefaultsAndMergesLocales()
     {
         var versionYaml = """
-            PackageIdentifier: Acme.CliTool
-            PackageVersion: 1.5.0
-            DefaultLocale: en-US
-            ManifestType: version
-            ManifestVersion: 1.10.0
-            """;
+                          PackageIdentifier: Acme.CliTool
+                          PackageVersion: 1.5.0
+                          DefaultLocale: en-US
+                          ManifestType: version
+                          ManifestVersion: 1.10.0
+                          """;
 
         var defaultLocaleYaml = """
-            PackageIdentifier: Acme.CliTool
-            PackageVersion: 1.5.0
-            PackageLocale: en-US
-            Publisher: Acme Inc
-            PackageName: Acme CLI
-            License: MIT
-            ShortDescription: Command line helper
-            ManifestType: defaultLocale
-            ManifestVersion: 1.10.0
-            """;
+                                PackageIdentifier: Acme.CliTool
+                                PackageVersion: 1.5.0
+                                PackageLocale: en-US
+                                Publisher: Acme Inc
+                                PackageName: Acme CLI
+                                License: MIT
+                                ShortDescription: Command line helper
+                                ManifestType: defaultLocale
+                                ManifestVersion: 1.10.0
+                                """;
 
         var ruLocaleYaml = """
-            PackageIdentifier: Acme.CliTool
-            PackageVersion: 1.5.0
-            PackageLocale: ru-RU
-            Publisher: Acme Inc
-            PackageName: Acme CLI
-            ShortDescription: Консольная утилита
-            ManifestType: locale
-            ManifestVersion: 1.10.0
-            """;
+                           PackageIdentifier: Acme.CliTool
+                           PackageVersion: 1.5.0
+                           PackageLocale: ru-RU
+                           Publisher: Acme Inc
+                           PackageName: Acme CLI
+                           ShortDescription: Консольная утилита
+                           ManifestType: locale
+                           ManifestVersion: 1.10.0
+                           """;
 
         var installerYaml = """
-            PackageIdentifier: Acme.CliTool
-            PackageVersion: 1.5.0
-            InstallerType: zip
-            NestedInstallerType: portable
-            InstallerSwitches:
-              Silent: --quiet
-            Commands:
-              - acme
-            Installers:
-              - Architecture: x64
-                InstallerUrl: https://dl.acme.local/acme-x64.zip
-                InstallerSha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-                NestedInstallerFiles:
-                  - RelativeFilePath: bin\acme.exe
-                    PortableCommandAlias: acme
-                InstallerSwitches:
-                  Custom: --corp
-            ManifestType: installer
-            ManifestVersion: 1.10.0
-            """;
+                            PackageIdentifier: Acme.CliTool
+                            PackageVersion: 1.5.0
+                            InstallerType: zip
+                            NestedInstallerType: portable
+                            InstallerSwitches:
+                              Silent: --quiet
+                            Commands:
+                              - acme
+                            Installers:
+                              - Architecture: x64
+                                InstallerUrl: https://dl.acme.local/acme-x64.zip
+                                InstallerSha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                                NestedInstallerFiles:
+                                  - RelativeFilePath: bin\acme.exe
+                                    PortableCommandAlias: acme
+                                InstallerSwitches:
+                                  Custom: --corp
+                            ManifestType: installer
+                            ManifestVersion: 1.10.0
+                            """;
 
         var parsed = WinGetYamlManifestParser.Parse([
             new YamlManifestFileInput("Acme.CliTool.yaml", versionYaml),
@@ -175,10 +175,10 @@ public sealed class ManagementCoreTests
     {
         var aliases = string.Join("\n", Enumerable.Range(0, 40).Select(i => $"  - *a"));
         var bomb = $"""
-            Anchor: &a "payload"
-            Tags:
-            {aliases}
-            """;
+                    Anchor: &a "payload"
+                    Tags:
+                    {aliases}
+                    """;
 
         Assert.Throws<ManifestParseException>(() =>
             WinGetYamlManifestParser.Parse([new YamlManifestFileInput("bomb.yaml", bomb)]));
@@ -236,7 +236,8 @@ public sealed class ManagementCoreTests
             StringComparison.Ordinal);
         Assert.Contains("\"1\"=", result.RegistryFileContent, StringComparison.Ordinal);
         Assert.Contains("winget source add", result.PowerShellScript, StringComparison.Ordinal);
-        Assert.Equal("./Device/Vendor/MSFT/Policy/Config/DesktopAppInstaller/EnableAdditionalSources", result.IntuneOmaUriPath);
+        Assert.Equal("./Device/Vendor/MSFT/Policy/Config/DesktopAppInstaller/EnableAdditionalSources",
+            result.IntuneOmaUriPath);
         Assert.Contains("<enabled/>", result.IntuneOmaUriValue, StringComparison.Ordinal);
 
         // Verify HeaderToken PowerShell output uses single-quoted variable escaping (safe against $(...) injection).

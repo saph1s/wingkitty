@@ -40,7 +40,8 @@ public sealed class SecurityTests
                 Security = new SecurityOptions { KekFile = kekPath },
             });
 
-            var encryptor = new EnvelopeEncryptor(new MasterKekProvider(options), new EphemeralDataProtectionProvider());
+            var encryptor =
+                new EnvelopeEncryptor(new MasterKekProvider(options), new EphemeralDataProtectionProvider());
             Assert.True(encryptor.HasExternalKek);
 
             var secret = Encoding.UTF8.GetBytes("glpat-super-secret-token");
@@ -93,7 +94,8 @@ public sealed class SecurityTests
             var encrypted = encryptor.Encrypt(plaintextXml);
 
             Assert.Equal(typeof(KekXmlDecryptor), encrypted.DecryptorType);
-            Assert.DoesNotContain("secret-key-material", encrypted.EncryptedElement.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("secret-key-material", encrypted.EncryptedElement.ToString(),
+                StringComparison.Ordinal);
 
             var decryptor = new KekXmlDecryptor(services);
             var decrypted = decryptor.Decrypt(encrypted.EncryptedElement);

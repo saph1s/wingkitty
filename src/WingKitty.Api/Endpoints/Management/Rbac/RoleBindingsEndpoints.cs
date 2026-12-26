@@ -102,7 +102,11 @@ public sealed class RoleBindingsEndpoints : IEndpointModule
                 await rbac.HasPermissionAsync(currentUserId.Value, Permissions.SystemRolesManage, null, null, ct) ||
                 await rbac.HasPermissionAsync(currentUserId.Value, Permissions.SystemUsersManage, null, null, ct);
             if (!canInspect)
-                return ApiErrorResults.Forbidden("Missing permission to inspect other users' permissions.", httpContext);
+            {
+                return ApiErrorResults.Forbidden(
+                    "Missing permission to inspect other users' permissions.",
+                    httpContext);
+            }
         }
 
         var result = await rbac.GetEffectivePermissionsAsync(userId, feedId, packageIdentifier, ct);

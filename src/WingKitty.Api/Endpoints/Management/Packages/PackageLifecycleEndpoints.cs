@@ -68,13 +68,17 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
 
         var hasAccess = await rbac.HasPermissionAsync(userId.Value, requiredPermission, feed.Id, packageIdentifier, ct);
         if (!hasAccess && request.TargetStatus == PackageVersionStatus.Published)
-            hasAccess = await rbac.HasPermissionAsync(userId.Value, Permissions.PackageApprove, feed.Id, packageIdentifier, ct);
+        {
+            hasAccess = await rbac.HasPermissionAsync(
+                userId.Value, Permissions.PackageApprove, feed.Id, packageIdentifier, ct);
+        }
 
         if (!hasAccess)
             return ApiErrorResults.Forbidden($"Missing required permission '{requiredPermission}'.", httpContext);
 
         var canQuarantine = requiredPermission == Permissions.PackageQuarantine ||
-                            await rbac.HasPermissionAsync(userId.Value, Permissions.PackageQuarantine, feed.Id, packageIdentifier, ct);
+                            await rbac.HasPermissionAsync(userId.Value, Permissions.PackageQuarantine, feed.Id,
+                                packageIdentifier, ct);
 
         var updated = await lifecycleService.ChangeVersionStatusAsync(
             feed,

@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Diagnostics;
-using Microsoft.AspNetCore.Mvc;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
@@ -18,7 +17,8 @@ public sealed record ApiErrorResponse(
 
 public static class ApiErrorResults
 {
-    public static IResult BadRequest(string message, HttpContext? ctx = null, IReadOnlyDictionary<string, string[]>? errors = null) =>
+    public static IResult BadRequest(string message, HttpContext? ctx = null,
+        IReadOnlyDictionary<string, string[]>? errors = null) =>
         Results.Json(
             new ApiErrorResponse("bad_request", message, errors, ctx?.TraceIdentifier),
             statusCode: StatusCodes.Status400BadRequest);
@@ -28,7 +28,8 @@ public static class ApiErrorResults
             new ApiErrorResponse("unauthorized", message, null, ctx?.TraceIdentifier),
             statusCode: StatusCodes.Status401Unauthorized);
 
-    public static IResult Forbidden(string message = "You do not have permission to perform this action.", HttpContext? ctx = null) =>
+    public static IResult Forbidden(string message = "You do not have permission to perform this action.",
+        HttpContext? ctx = null) =>
         Results.Json(
             new ApiErrorResponse("forbidden", message, null, ctx?.TraceIdentifier),
             statusCode: StatusCodes.Status403Forbidden);

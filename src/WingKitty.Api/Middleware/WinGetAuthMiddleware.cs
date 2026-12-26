@@ -59,13 +59,15 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
 
         if (feed is null)
         {
-            await WriteWinGetErrorAsync(context, StatusCodes.Status404NotFound, $"Source feed '{feedSlug}' was not found.");
+            await WriteWinGetErrorAsync(context, StatusCodes.Status404NotFound,
+                $"Source feed '{feedSlug}' was not found.");
             return;
         }
 
         if (feed.AllowedCidrs.Length > 0 && !IsIpAllowed(context.Connection.RemoteIpAddress, feed.AllowedCidrs))
         {
-            await WriteWinGetErrorAsync(context, StatusCodes.Status403Forbidden, "Client IP address is not in the feed's allowed CIDR list.");
+            await WriteWinGetErrorAsync(context, StatusCodes.Status403Forbidden,
+                "Client IP address is not in the feed's allowed CIDR list.");
             return;
         }
 
@@ -79,7 +81,8 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
                 if (string.IsNullOrWhiteSpace(urlToken) ||
                     !await tokenService.ValidateTokenAsync(feed.Id, urlToken, "feed:read", context.RequestAborted))
                 {
-                    await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized, "Valid feed URL token is required.");
+                    await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized,
+                        "Valid feed URL token is required.");
                     return;
                 }
 
@@ -92,7 +95,8 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
                 if (string.IsNullOrWhiteSpace(headerToken) ||
                     !await tokenService.ValidateTokenAsync(feed.Id, headerToken, "feed:read", context.RequestAborted))
                 {
-                    await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized, "Valid Windows-Package-Manager token header is required.");
+                    await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized,
+                        "Valid Windows-Package-Manager token header is required.");
                     return;
                 }
 
@@ -100,11 +104,13 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
             }
 
             case FeedAuthMode.EntraId:
-                await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized, "Microsoft Entra ID authentication is not yet enabled on this server.");
+                await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized,
+                    "Microsoft Entra ID authentication is not yet enabled on this server.");
                 return;
 
             default:
-                await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized, "Unsupported feed authentication mode.");
+                await WriteWinGetErrorAsync(context, StatusCodes.Status401Unauthorized,
+                    "Unsupported feed authentication mode.");
                 return;
         }
 

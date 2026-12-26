@@ -24,19 +24,22 @@ $baseUrl = "https://localhost:$Port"
 $serverProcess = $null
 $createdCert = $null
 
-function Invoke-WinGet {
+function Invoke-WinGet
+{
     param([string[]]$Arguments)
-    Write-Host ">>> winget $($Arguments -join ' ')" -ForegroundColor Cyan
+    Write-Host ">>> winget $( $Arguments -join ' ' )" -ForegroundColor Cyan
     $output = & winget @Arguments 2>&1
     $exitCode = $LASTEXITCODE
     $output | ForEach-Object { Write-Host $_ }
-    if ($exitCode -ne 0) {
-        throw "winget failed with exit code $exitCode for arguments: $($Arguments -join ' ')"
+    if ($exitCode -ne 0)
+    {
+        throw "winget failed with exit code $exitCode for arguments: $( $Arguments -join ' ' )"
     }
     return ($output -join "`n")
 }
 
-function New-DemoPortableExe {
+function New-DemoPortableExe
+{
     param(
         [string]$Version,
         [string]$OutputDir
@@ -62,14 +65,16 @@ Console.WriteLine("WingKitty E2E Demo $Version");
 "@ | Set-Content -Path (Join-Path $projDir "Program.cs") -Encoding UTF8
 
     & dotnet publish (Join-Path $projDir "wkdemo.csproj") -c Release -r win-x64 --no-self-contained -o $OutputDir | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -ne 0)
+    {
         throw "Failed to build demo portable executable for version $Version"
     }
 
     return (Join-Path $OutputDir "wkdemo.exe")
 }
 
-function Invoke-ChunkedUpload {
+function Invoke-ChunkedUpload
+{
     param(
         [Microsoft.PowerShell.Commands.WebRequestSession]$Session,
         [string]$FeedId,
@@ -77,23 +82,24 @@ function Invoke-ChunkedUpload {
     )
     $fileInfo = Get-Item -Path $FilePath
     $initBody = @{
-        feedId            = $FeedId
-        fileName          = $fileInfo.Name
-        contentType       = "application/octet-stream"
+        feedId = $FeedId
+        fileName = $fileInfo.Name
+        contentType = "application/octet-stream"
         expectedSizeBytes = $fileInfo.Length
     } | ConvertTo-Json
 
     $init = Invoke-RestMethod -Uri "$baseUrl/api/v1/uploads/init" -Method Post -ContentType "application/json" -Body $initBody -WebSession $Session
     $bytes = [System.IO.File]::ReadAllBytes($FilePath)
 
-    Invoke-RestMethod -Uri "$baseUrl/api/v1/uploads/$($init.uploadId)/parts/1" -Method Put -ContentType "application/octet-stream" -Body $bytes -WebSession $Session | Out-Null
+    Invoke-RestMethod -Uri "$baseUrl/api/v1/uploads/$( $init.uploadId )/parts/1" -Method Put -ContentType "application/octet-stream" -Body $bytes -WebSession $Session | Out-Null
 
     $expectedSha = (Get-FileHash -Path $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $completeBody = @{ expectedSha256 = $expectedSha } | ConvertTo-Json
-    return Invoke-RestMethod -Uri "$baseUrl/api/v1/uploads/$($init.uploadId)/complete" -Method Post -ContentType "application/json" -Body $completeBody -WebSession $Session
+    return Invoke-RestMethod -Uri "$baseUrl/api/v1/uploads/$( $init.uploadId )/complete" -Method Post -ContentType "application/json" -Body $completeBody -WebSession $Session
 }
 
-try {
+try
+{
     New-Item -ItemType Directory -Path $blobsDir -Force | Out-Null
 
     Write-Host "1. Creating and trusting self-signed TLS certificate for localhost..." -ForegroundColor Yellow
@@ -111,7 +117,8 @@ try {
     Write-Host "2. Building WingKitty.Api..." -ForegroundColor Yellow
     $apiPublishDir = Join-Path $workDir "api-bin"
     & dotnet publish (Join-Path $repoRoot $ApiProjectPath) -c Release -o $apiPublishDir
-    if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -ne 0)
+    {
         throw "dotnet publish WingKitty.Api failed."
     }
 
@@ -131,7 +138,7 @@ try {
     $env:WingKitty__Storage__LocalPath = $blobsDir
 
     $serverProcess = Start-Process -FilePath "dotnet" `
-        -ArgumentList @("`"$(Join-Path $apiPublishDir 'wingkitty-server.dll')`"") `
+        -ArgumentList @("`"$( Join-Path $apiPublishDir 'wingkitty-server.dll' )`"") `
         -WorkingDirectory $apiPublishDir `
         -RedirectStandardOutput $stdoutLog `
         -RedirectStandardError $stderrLog `
@@ -141,43 +148,63 @@ try {
     $ready = $false
     for ($i = 0; $i -lt 45; $i++) {
         Start-Sleep -Seconds 1
-        if ($serverProcess.HasExited) {
-            $stdout = if (Test-Path $stdoutLog) { Get-Content -Path $stdoutLog -Raw } else { "" }
-            $stderr = if (Test-Path $stderrLog) { Get-Content -Path $stderrLog -Raw } else { "" }
-            throw "wingkitty-server exited prematurely ($($serverProcess.ExitCode)).`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
+        if ($serverProcess.HasExited)
+        {
+            $stdout = if (Test-Path $stdoutLog)
+            {
+                Get-Content -Path $stdoutLog -Raw
+            }
+            else
+            {
+                ""
+            }
+            $stderr = if (Test-Path $stderrLog)
+            {
+                Get-Content -Path $stderrLog -Raw
+            }
+            else
+            {
+                ""
+            }
+            throw "wingkitty-server exited prematurely ($( $serverProcess.ExitCode )).`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
         }
-        try {
+        try
+        {
             $health = Invoke-RestMethod -Uri "$baseUrl/readyz" -Method Get -TimeoutSec 2
-            if ($health -eq "Healthy") {
+            if ($health -eq "Healthy")
+            {
                 $ready = $true
                 break
             }
-        } catch {
+        }
+        catch
+        {
             # Still starting up
         }
     }
 
-    if (-not $ready) {
+    if (-not $ready)
+    {
         throw "Timed out waiting for WingKitty /readyz on $baseUrl."
     }
 
     Write-Host "4. Bootstrapping admin, feed, and UrlToken via Management API..." -ForegroundColor Yellow
     $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
     $setupBody = @{
-        username    = "e2eadmin"
-        password    = "WingKitty-E2E-Pass!123"
-        email       = "admin@e2e.local"
+        username = "e2eadmin"
+        password = "WingKitty-E2E-Pass!123"
+        email = "admin@e2e.local"
         displayName = "E2E Admin"
     } | ConvertTo-Json
     Invoke-RestMethod -Uri "$baseUrl/api/v1/auth/setup" -Method Post -ContentType "application/json" -Body $setupBody -WebSession $session | Out-Null
 
     $feedBody = @{
-        slug                  = $feedSlug
-        displayName           = "E2E Corporate Feed"
-        description           = "Windows E2E winget.exe test feed"
-        feedType              = "Hosted"
-        authMode              = "UrlToken"
-        deliveryMode          = "Proxied"
+        slug = $feedSlug
+        displayName = "E2E Corporate Feed"
+        description = "Windows E2E winget.exe test feed"
+        feedType = "Hosted"
+        authMode = "UrlToken"
+        deliveryMode = "Proxied"
         allowAnonymousCatalog = $false
     } | ConvertTo-Json
     $feed = Invoke-RestMethod -Uri "$baseUrl/api/v1/feeds" -Method Post -ContentType "application/json" -Body $feedBody -WebSession $session
@@ -196,38 +223,40 @@ try {
     $blobV1 = Invoke-ChunkedUpload -Session $session -FeedId $feed.id -FilePath $exeV1
 
     $pkgV1Body = @{
-        packageIdentifier  = $packageId
-        packageVersion     = "1.0.0"
-        packageName        = "WingKitty E2E Demo"
-        publisher          = "WingKitty"
-        license            = "FSL-1.1-ALv2"
-        shortDescription   = "Real winget.exe end-to-end verification package"
-        packageLocale      = "en-US"
-        moniker            = "wkdemo"
-        tags               = @("e2e", "demo")
+        packageIdentifier = $packageId
+        packageVersion = "1.0.0"
+        packageName = "WingKitty E2E Demo"
+        publisher = "WingKitty"
+        license = "FSL-1.1-ALv2"
+        shortDescription = "Real winget.exe end-to-end verification package"
+        packageLocale = "en-US"
+        moniker = "wkdemo"
+        tags = @("e2e", "demo")
         publishImmediately = $true
-        installers         = @(
+        installers = @(
             @{
-                architecture  = "x64"
+                architecture = "x64"
                 installerType = "portable"
-                blobSha256    = $blobV1.sha256
-                commands      = @("wkdemo")
+                blobSha256 = $blobV1.sha256
+                commands = @("wkdemo")
             }
         )
     } | ConvertTo-Json -Depth 6
     Invoke-RestMethod -Uri "$baseUrl/api/v1/feeds/$feedSlug/packages" -Method Post -ContentType "application/json" -Body $pkgV1Body -WebSession $session | Out-Null
 
     Write-Host "6. Running real winget.exe source add -> search -> show -> install..." -ForegroundColor Yellow
-    & winget source remove --name $sourceName 2>$null | Out-Null
+    & winget source remove --name $sourceName 2> $null | Out-Null
     Invoke-WinGet -Arguments @("source", "add", "--name", $sourceName, "--arg", $sourceUrl, "--type", "Microsoft.Rest", "--accept-source-agreements")
 
     $searchOut = Invoke-WinGet -Arguments @("search", "--source", $sourceName, $packageId)
-    if ($searchOut -notmatch [Regex]::Escape($packageId)) {
+    if ($searchOut -notmatch [Regex]::Escape($packageId))
+    {
         throw "winget search output did not contain $packageId"
     }
 
     $showOut = Invoke-WinGet -Arguments @("show", "--id", $packageId, "--source", $sourceName, "--exact")
-    if ($showOut -notmatch "1\.0\.0") {
+    if ($showOut -notmatch "1\.0\.0")
+    {
         throw "winget show output did not contain version 1.0.0"
     }
 
@@ -238,22 +267,22 @@ try {
     $blobV2 = Invoke-ChunkedUpload -Session $session -FeedId $feed.id -FilePath $exeV2
 
     $pkgV2Body = @{
-        packageIdentifier  = $packageId
-        packageVersion     = "1.1.0"
-        packageName        = "WingKitty E2E Demo"
-        publisher          = "WingKitty"
-        license            = "FSL-1.1-ALv2"
-        shortDescription   = "Real winget.exe end-to-end verification package"
-        packageLocale      = "en-US"
-        moniker            = "wkdemo"
-        tags               = @("e2e", "demo")
+        packageIdentifier = $packageId
+        packageVersion = "1.1.0"
+        packageName = "WingKitty E2E Demo"
+        publisher = "WingKitty"
+        license = "FSL-1.1-ALv2"
+        shortDescription = "Real winget.exe end-to-end verification package"
+        packageLocale = "en-US"
+        moniker = "wkdemo"
+        tags = @("e2e", "demo")
         publishImmediately = $true
-        installers         = @(
+        installers = @(
             @{
-                architecture  = "x64"
+                architecture = "x64"
                 installerType = "portable"
-                blobSha256    = $blobV2.sha256
-                commands      = @("wkdemo")
+                blobSha256 = $blobV2.sha256
+                commands = @("wkdemo")
             }
         )
     } | ConvertTo-Json -Depth 6
@@ -266,18 +295,22 @@ try {
 
     Write-Host "ALL WINDOWS WINGET E2E CHECKS PASSED!" -ForegroundColor Green
 }
-finally {
-    if ($null -ne $serverProcess -and -not $serverProcess.HasExited) {
+finally
+{
+    if ($null -ne $serverProcess -and -not $serverProcess.HasExited)
+    {
         $serverProcess.Kill($true)
         $serverProcess.WaitForExit(5000) | Out-Null
     }
 
-    if ($null -ne $createdCert) {
-        Get-ChildItem "Cert:\LocalMachine\Root\$($createdCert.Thumbprint)" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        Get-ChildItem "Cert:\LocalMachine\My\$($createdCert.Thumbprint)" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    if ($null -ne $createdCert)
+    {
+        Get-ChildItem "Cert:\LocalMachine\Root\$( $createdCert.Thumbprint )" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem "Cert:\LocalMachine\My\$( $createdCert.Thumbprint )" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
-    if (Test-Path $workDir) {
+    if (Test-Path $workDir)
+    {
         Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
