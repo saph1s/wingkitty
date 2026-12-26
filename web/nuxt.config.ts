@@ -10,14 +10,40 @@ export default defineNuxtConfig({
   },
 
   app: {
+    pageTransition: {
+      name: "wk-page",
+      mode: "out-in",
+    },
     head: {
-      title: "WingKitty — Enterprise WinGet Server",
+      title: "WingKitty",
+      titleTemplate: "%s · WingKitty",
+      meta: [
+        {name: "viewport", content: "width=device-width, initial-scale=1"},
+      ],
     },
   },
 
-  css: ["~/assets/css/main.css"],
+  css: [
+    "@fontsource/ibm-plex-sans/latin-400.css",
+    "@fontsource/ibm-plex-sans/latin-500.css",
+    "@fontsource/ibm-plex-sans/latin-600.css",
+    "@fontsource/ibm-plex-sans/cyrillic-400.css",
+    "@fontsource/ibm-plex-sans/cyrillic-500.css",
+    "@fontsource/ibm-plex-sans/cyrillic-600.css",
+    "@fontsource/ibm-plex-mono/latin-400.css",
+    "@fontsource/ibm-plex-mono/latin-500.css",
+    "@fontsource/ibm-plex-mono/cyrillic-400.css",
+    "@fontsource/ibm-plex-mono/cyrillic-500.css",
+    "~/assets/css/main.css",
+  ],
+
+  colorMode: {
+    preference: "system",
+    fallback: "dark",
+  },
 
   ui: {
+    // Fonts are bundled locally via @fontsource for 100% air-gap / offline operation
     fonts: false,
     eslint: {
       rules: {
@@ -28,12 +54,27 @@ export default defineNuxtConfig({
     },
   },
 
+  icon: {
+    // Fully offline / air-gap safe: inline all used icons into the static client bundle,
+    // disable runtime server fetching and forbid external Iconify API requests.
+    provider: "none",
+    serverBundle: false,
+    fallbackToApi: false,
+    iconifyApiEndpoint: "",
+    localApiEndpoint: "/_nuxt_icon",
+    collections: ["lucide", "simple-icons"],
+    clientBundle: {
+      scan: true,
+      includeCustomCollections: true,
+    },
+  },
+
   compatibilityDate: "2026-06-30",
 
   nitro: {
     devProxy: {
-      "/api": {
-        target: "http://localhost:5080/api",
+      "/api/v1": {
+        target: "http://localhost:5080/api/v1",
         changeOrigin: true,
       },
     },
@@ -51,8 +92,8 @@ export default defineNuxtConfig({
     strategy: "no_prefix",
     langDir: "locales",
     locales: [
-      {code: "en", name: "English", file: "en.json"},
-      {code: "ru", name: "Русский", file: "ru.json"},
+      {code: "en", language: "en-US", name: "English", file: "en.json"},
+      {code: "ru", language: "ru-RU", name: "Русский", file: "ru.json"},
     ],
   },
 });

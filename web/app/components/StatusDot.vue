@@ -1,0 +1,41 @@
+<script setup lang="ts">
+const props = withDefaults(
+  defineProps<{
+    tone?: "success" | "warning" | "error" | "primary" | "neutral";
+    label?: string;
+    mono?: boolean;
+  }>(),
+  {
+    tone: "neutral",
+    label: "",
+    mono: false,
+  },
+);
+
+const toneClass = computed(() => {
+  switch (props.tone) {
+    case "success":
+      return "text-success";
+    case "warning":
+      return "text-warning";
+    case "error":
+      return "text-error";
+    case "primary":
+      return "text-primary";
+    default:
+      return "text-muted";
+  }
+});
+</script>
+
+<template>
+  <span
+    class="inline-flex items-center gap-1.5 text-xs font-medium"
+    :class="[toneClass, mono ? 'font-mono' : '']"
+  >
+    <span class="size-1.5 shrink-0 rounded-full bg-current"/>
+    <span class="truncate">
+      <slot>{{ label }}</slot>
+    </span>
+  </span>
+</template>

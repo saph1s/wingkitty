@@ -2,88 +2,173 @@
 @import "@nuxt/ui";
 
 @theme static {
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo,
+  Consolas, monospace;
 
-  --color-green-50: #effdf5;
-  --color-green-100: #d9fbe8;
-  --color-green-200: #b3f5d1;
-  --color-green-300: #75edae;
-  --color-green-400: #00dc82;
-  --color-green-500: #00c16a;
-  --color-green-600: #00a155;
-  --color-green-700: #007f45;
-  --color-green-800: #016538;
-  --color-green-900: #0a5331;
-  --color-green-950: #052e16;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Cobalt / Windows Terminal Blue — calibrated for WCAG AA/AAA on graphite surfaces */
+  --color-cobalt-50: #eff6ff;
+  --color-cobalt-100: #dbeafe;
+  --color-cobalt-200: #bfdbfe;
+  --color-cobalt-300: #93c5fd;
+  --color-cobalt-400: #60a5fa;
+  --color-cobalt-500: #3b82f6;
+  --color-cobalt-600: #2563eb;
+  --color-cobalt-700: #1d4ed8;
+  --color-cobalt-800: #1e40af;
+  --color-cobalt-900: #1e3a8a;
+  --color-cobalt-950: #172554;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* Restrained page & tab transitions (unslop motion tokens) */
+.wk-page-enter-active,
+.wk-tab-enter-active {
+  transition: opacity 180ms var(--ease-out),
+  transform 180ms var(--ease-out);
+}
+
+.wk-page-leave-active,
+.wk-tab-leave-active {
+  transition: opacity 120ms var(--ease-out),
+  transform 120ms var(--ease-out);
+}
+
+.wk-page-enter-from,
+.wk-tab-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.wk-page-leave-to,
+.wk-tab-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wk-page-enter-active,
+  .wk-page-leave-active,
+  .wk-tab-enter-active,
+  .wk-tab-leave-active {
+    transition: none;
+  }
+
+  .wk-page-enter-from,
+  .wk-page-leave-to,
+  .wk-tab-enter-from,
+  .wk-tab-leave-to {
+    transform: none;
+  }
 }
 
 @layer theme {
   :root,
   .light {
-    --ui-container: 80rem;
+    --ui-container: 90rem;
+    --ui-header-height: 3.5rem;
+    --ui-radius: 0.25rem;
 
-    --ui-text-dimmed: var(--ui-color-neutral-500);
-    --ui-text-muted: var(--ui-color-neutral-600);
-    --ui-text-highlighted: var(--ui-color-neutral-950);
-    --ui-border-muted: color-mix(
-      in oklab,
-      var(--ui-color-neutral-100),
-      var(--ui-color-neutral-200)
-    );
+    /* Light Cool-Graphite Ramp */
+    --ui-bg: #fafbfc;
+    --ui-bg-muted: #f6f7f9;
+    --ui-bg-elevated: #ffffff;
+    --ui-bg-accented: #f1f3f6;
+    --ui-bg-inverted: #111827;
 
-    --code-keyword: #7c3aed;
-    --code-function: #2563eb;
-    --code-attribute: #be185d;
-    --code-string: var(--ui-color-neutral-700);
-    --code-highlight: color-mix(
-      in oklab,
-      var(--ui-color-neutral-950) 4%,
-      transparent
-    );
+    --ui-border: rgba(17, 24, 39, 0.09);
+    --ui-border-muted: rgba(17, 24, 39, 0.06);
+    --ui-border-accented: rgba(17, 24, 39, 0.15);
 
-    --file-typescript: #2563eb;
-    --file-vue: #15803d;
+    --ui-text-highlighted: #111827;
+    --ui-text: #1f2937;
+    --ui-text-toned: #374151;
+    --ui-text-muted: #5c6475;
+    --ui-text-dimmed: #768096;
+    --ui-text-inverted: #ffffff;
+
+    --ui-primary: var(--color-cobalt-600);
+    --ui-success: #16a34a;
+    --ui-warning: #d97706;
+    --ui-error: #dc2626;
   }
 
   .dark {
-    --ui-bg: var(--ui-color-neutral-950);
-    --ui-bg-muted: color-mix(
-      in oklab,
-      var(--ui-color-neutral-950),
-      var(--ui-color-neutral-900)
-    );
+    --ui-container: 90rem;
+    --ui-header-height: 3.5rem;
+    --ui-radius: 0.25rem;
 
-    --ui-text-dimmed: color-mix(
-      in oklab,
-      var(--ui-color-neutral-400),
-      var(--ui-color-neutral-500)
-    );
-    --ui-text-muted: var(--ui-color-neutral-400);
-    --ui-text-highlighted: var(--ui-color-neutral-50);
-    --ui-border-muted: color-mix(
-      in oklab,
-      var(--ui-color-neutral-900),
-      var(--ui-color-neutral-800)
-    );
+    /* Dark Cool-Graphite Ramp */
+    --ui-bg: #14161b;
+    --ui-bg-muted: #0f1115;
+    --ui-bg-elevated: #191c22;
+    --ui-bg-accented: #22262f;
+    --ui-bg-inverted: #eef0f5;
 
-    --code-keyword: #c4b5fd;
-    --code-function: #93c5fd;
-    --code-attribute: #f9a8d4;
-    --code-string: var(--ui-color-neutral-300);
-    --code-highlight: rgb(255 255 255 / 4%);
+    --ui-border: rgba(238, 240, 245, 0.09);
+    --ui-border-muted: rgba(238, 240, 245, 0.05);
+    --ui-border-accented: rgba(238, 240, 245, 0.16);
 
-    --file-typescript: #60a5fa;
-    --file-vue: #4ade80;
+    --ui-text-highlighted: #eef0f5;
+    --ui-text: #d6dae4;
+    --ui-text-toned: #b4bccd;
+    --ui-text-muted: #8b92a5;
+    --ui-text-dimmed: #6b7285;
+    --ui-text-inverted: #0f1115;
+
+    --ui-primary: var(--color-cobalt-400);
+    --ui-success: #4cc38a;
+    --ui-warning: #eab308;
+    --ui-error: #f87171;
   }
 }
 
-/* Unovis visualization theme synced with Nuxt UI tokens */
-:root {
+/* Unovis charts synced to WingKitty Cobalt / Graphite tokens.
+ * Scoped on [data-wk-chart] so runtime :root style injection from @unovis/ts cannot override it. */
+[data-wk-chart] {
+  --vis-font-family: var(--font-mono);
   --vis-color0: var(--ui-primary);
-  --vis-axis-grid-color: var(--ui-border);
+  --vis-color1: var(--ui-success);
+  --vis-axis-grid-color: rgba(17, 24, 39, 0.08);
+  --vis-dark-axis-grid-color: rgba(17, 24, 39, 0.08);
+  --vis-axis-domain-color: rgba(17, 24, 39, 0.12);
+  --vis-dark-axis-domain-color: rgba(17, 24, 39, 0.12);
+  --vis-axis-tick-color: transparent;
+  --vis-dark-axis-tick-color: transparent;
   --vis-axis-tick-label-color: var(--ui-text-muted);
+  --vis-dark-axis-tick-label-color: var(--ui-text-muted);
+  --vis-axis-tick-label-font-size: 11px;
+  --vis-axis-tick-label-weight: 400;
   --vis-tooltip-background-color: var(--ui-bg-elevated);
-  --vis-tooltip-border-color: var(--ui-border);
-  --vis-tooltip-text-color: var(--ui-text);
+  --vis-tooltip-border-color: var(--ui-border-accented);
+  --vis-tooltip-text-color: var(--ui-text-highlighted);
+  --vis-tooltip-padding: 8px 12px;
+  --vis-tooltip-shadow-color: rgba(17, 24, 39, 0.08);
+  --vis-crosshair-line-stroke-color: rgba(17, 24, 39, 0.22);
+  --vis-crosshair-circle-stroke-color: var(--ui-bg-elevated);
+}
+
+.dark [data-wk-chart] {
+  --vis-axis-grid-color: rgba(238, 240, 245, 0.08);
+  --vis-dark-axis-grid-color: rgba(238, 240, 245, 0.08);
+  --vis-axis-domain-color: rgba(238, 240, 245, 0.12);
+  --vis-dark-axis-domain-color: rgba(238, 240, 245, 0.12);
+  --vis-axis-tick-color: transparent;
+  --vis-dark-axis-tick-color: transparent;
+  --vis-axis-tick-label-color: var(--ui-text-muted);
+  --vis-dark-axis-tick-label-color: var(--ui-text-muted);
+  --vis-tooltip-background-color: #22262f;
+  --vis-tooltip-border-color: rgba(238, 240, 245, 0.14);
+  --vis-tooltip-text-color: var(--ui-text-highlighted);
+  --vis-tooltip-shadow-color: rgba(0, 0, 0, 0.35);
+  --vis-crosshair-line-stroke-color: rgba(238, 240, 245, 0.22);
+  --vis-crosshair-circle-stroke-color: #191c22;
 }

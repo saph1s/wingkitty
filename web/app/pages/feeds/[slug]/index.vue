@@ -1,0 +1,1137 @@
+<script setup lang="ts">
+import type {BreadcrumbItem, TableColumn} from "@nuxt/ui";
+import {apiClient, formatApiError, formatDateTime, formatNumber, formatShortDate,} from "~/api/client";
+import type {components} from "~/api/schema";
+import {useAuthStore} from "~/stores/auth";
+
+type FeedSummary = components["schemas"]["FeedSummaryDto"];
+type PackageListItem = components["schemas"]["PackageListItemDto"];
+type FeedToken = components["schemas"]["FeedTokenDto"];
+type FeedAuthMode = components["schemas"]["FeedAuthMode"];
+type DeliveryMode = components["schemas"]["DeliveryMode"];
+
+const route = useRoute();
+const router = useRouter();
+const {t, locale} = useI18n();
+const auth = useAuthStore();
+const toast = useToast();
+
+const feedSlug = computed(() => String(route.params.slug ?? ""));
+const activeTab = ref("packages");
+
+const feed = ref<FeedSummary | null>(null);
+const feedPermissions = ref<string[]>([]);
+const loadingFeed = ref(true);
+const packages = ref<PackageListItem[]>([]);
+const loadingPackages = ref(true);
+const totalPackages = ref(0);
+const page = ref(1);
+const pageSize = 25;
+const searchQuery = ref("");
+
+const tokens = ref<FeedToken[]>([]);
+const loadingTokens = ref(false);
+const tokensLoaded = ref(false);
+const tokensError = ref<string | null>(null);
+const newlyIssuedRawToken = ref<string | null>(null);
+
+const connectOpen = ref(false);
+const connectToken = ref<string | undefined>(undefined);
+
+const issueTokenOpen = ref(false);
+const newTokenName = ref("");
+const issuingToken = ref(false);
+const issueTokenError = ref<string | null>(null);
+
+const rotateTarget = ref<FeedToken | null>(null);
+const rotateGraceHours = ref(72);
+const rotating = ref(false);
+const rotateError = ref<string | null>(null);
+
+const revokeTarget = ref<FeedToken | null>(null);
+const revoking = ref(false);
+
+const deleteFeedOpen = ref(false);
+const deletingFeed = ref(false);
+
+const savingSettings = ref(false);
+const errorMsg = ref<string | null>(null);
+
+const settingsForm = reactive({
+  displayName: "",
+  description: "",
+  authMode: "UrlToken" as FeedAuthMode,
+  deliveryMode: "Inherit" as DeliveryMode,
+  allowAnonymousCatalog: false,
+  requireAuthenticode: false,
+  requireFourEyesApproval: false,
+  allowedCidrsText: "",
+});
+
+const authModeOptions: FeedAuthMode[] = [
+  "UrlToken",
+  "HeaderToken",
+  "InternalPublic",
+  "EntraId",
+];
+const deliveryModeOptions: DeliveryMode[] = [
+  "Inherit",
+  "Proxied",
+  "DirectPresigned",
+  "CdnRedirect",
+];
+
+useHead(() => ({
+  title: feed.value?.displayName ?? feedSlug.value,
+}));
+
+const breadcrumbs = computed<BreadcrumbItem[]>(() => [
+  {label: t("feeds.title"), to: "/feeds"},
+  {label: feed.value?.displayName ?? feedSlug.value},
+]);
+
+const canManageTokens = computed(() =>
+  feedPermissions.value.includes("feed.tokens.manage"),
+);
+const canManageFeed = computed(() =>
+  feedPermissions.value.includes("feed.manage"),
+);
+const canPublishToFeed = computed(
+  () =>
+    feedPermissions.value.includes("package.upload") ||
+    feedPermissions.value.includes("package.publish"),
+);
+
+const tabs = computed(() => {
+  const items = [
+    {
+      label: t("feeds.packagesTab"),
+      value: "packages",
+      icon: "i-lucide-package",
+    },
+  ];
+  if (canManageTokens.value) {
+    items.push({
+      label: t("feeds.tokensTab"),
+      value: "tokens",
+      icon: "i-lucide-key-round",
+    });
+  }
+  if (canManageFeed.value) {
+    items.push({
+      label: t("feeds.settingsTab"),
+      value: "settings",
+      icon: "i-lucide-sliders-horizontal",
+    });
+  }
+  return items;
+});
+
+const packageColumns = computed<TableColumn<PackageListItem>[]>(() => [
+  {accessorKey: "defaultName", header: t("feeds.colPackage")},
+  {accessorKey: "latestVersion", header: t("feeds.colVersion")},
+  {accessorKey: "latestStatus", header: t("feeds.colStatus")},
+  {
+    accessorKey: "versionCount",
+    header: t("feeds.colVersions"),
+    meta: {class: {th: "text-right", td: "text-right"}},
+  },
+  {
+    accessorKey: "totalDownloads",
+    header: t("feeds.colDownloads"),
+    meta: {class: {th: "text-right", td: "text-right"}},
+  },
+  {
+    accessorKey: "updatedAt",
+    header: t("feeds.colUpdated"),
+    meta: {class: {th: "text-right", td: "text-right"}},
+  },
+]);
+
+const tokenColumns = computed<TableColumn<FeedToken>[]>(() => [
+  {accessorKey: "name", header: t("feeds.tokenName")},
+  {accessorKey: "isExpired", header: t("common.status")},
+  {accessorKey: "graceUntil", header: t("feeds.tokenGraceUntil")},
+  {accessorKey: "lastUsedAt", header: t("feeds.tokenLastUsed")},
+  {
+    id: "actions",
+    header: "",
+    meta: {class: {th: "text-right", td: "text-right"}},
+  },
+]);
+
+const rangeLabel = computed(() => {
+  if (totalPackages.value === 0) return "";
+  const from = (page.value - 1) * pageSize + 1;
+  const to = Math.min(totalPackages.value, page.value * pageSize);
+  return t("feeds.showingRange", {
+    from: formatNumber(from, locale.value),
+    to: formatNumber(to, locale.value),
+    total: formatNumber(totalPackages.value, locale.value),
+  });
+});
+
+function statusTone(status: PackageListItem["latestStatus"]) {
+  if (status === "Published") return "success";
+  if (status === "Quarantined") return "error";
+  if (status === "PendingApproval") return "warning";
+  return "neutral";
+}
+
+function statusLabel(status: PackageListItem["latestStatus"]) {
+  if (status === "Published") return t("packages.statusPublished");
+  if (status === "PendingApproval") return t("packages.statusPendingApproval");
+  if (status === "Quarantined") return t("packages.statusQuarantined");
+  if (status === "Draft") return t("packages.statusDraft");
+  return "—";
+}
+
+async function loadFeedPermissions(feedId: string) {
+  const userId = auth.session?.userId;
+  if (!auth.isAuthenticated || !userId) {
+    feedPermissions.value = [];
+    return;
+  }
+  try {
+    const {data} = await apiClient.GET("/api/v1/rbac/effective-permissions", {
+      params: {query: {userId, feedId}},
+    });
+    feedPermissions.value = data?.effectivePermissions ?? [];
+  } catch {
+    feedPermissions.value = [];
+  }
+}
+
+async function initFeed() {
+  activeTab.value = "packages";
+  page.value = 1;
+  searchQuery.value = "";
+  newlyIssuedRawToken.value = null;
+  tokens.value = [];
+  tokensLoaded.value = false;
+  feedPermissions.value = [];
+  await Promise.all([loadFeed(), loadPackages()]);
+}
+
+onMounted(() => {
+  void initFeed();
+});
+
+watch(feedSlug, () => {
+  void initFeed();
+});
+
+watch(activeTab, (tab) => {
+  if (tab === "tokens") void loadTokens();
+});
+
+watch(page, () => {
+  void loadPackages();
+});
+
+async function loadFeed() {
+  loadingFeed.value = true;
+  errorMsg.value = null;
+  try {
+    const {data, error} = await apiClient.GET("/api/v1/feeds/{feedSlug}", {
+      params: {path: {feedSlug: feedSlug.value}},
+    });
+    if (error || !data) {
+      errorMsg.value = formatApiError(error, t("feeds.loadFailed"));
+      return;
+    }
+    feed.value = data;
+    settingsForm.displayName = data.displayName;
+    settingsForm.description = data.description ?? "";
+    settingsForm.authMode = data.authMode;
+    settingsForm.deliveryMode = data.deliveryMode;
+    settingsForm.allowAnonymousCatalog = data.allowAnonymousCatalog;
+    settingsForm.requireAuthenticode = data.requireAuthenticode;
+    settingsForm.requireFourEyesApproval = data.requireFourEyesApproval;
+    settingsForm.allowedCidrsText = (data.allowedCidrs ?? []).join("\n");
+    void loadFeedPermissions(data.id);
+  } finally {
+    loadingFeed.value = false;
+  }
+}
+
+async function loadPackages() {
+  loadingPackages.value = true;
+  try {
+    const {data, error} = await apiClient.GET(
+      "/api/v1/feeds/{feedSlug}/packages",
+      {
+        params: {
+          path: {feedSlug: feedSlug.value},
+          query: {
+            q: searchQuery.value.trim() || undefined,
+            page: page.value,
+            pageSize,
+          },
+        },
+      },
+    );
+    if (error) {
+      errorMsg.value = formatApiError(error);
+      return;
+    }
+    packages.value = data?.items ?? [];
+    totalPackages.value = Number(data?.totalCount ?? 0);
+  } finally {
+    loadingPackages.value = false;
+  }
+}
+
+function submitSearch() {
+  if (page.value !== 1) {
+    page.value = 1;
+  } else {
+    void loadPackages();
+  }
+}
+
+function clearSearch() {
+  searchQuery.value = "";
+  submitSearch();
+}
+
+function openPackage(pkg: PackageListItem) {
+  void router.push(
+    `/feeds/${feedSlug.value}/packages/${encodeURIComponent(pkg.packageIdentifier)}`,
+  );
+}
+
+async function loadTokens() {
+  loadingTokens.value = true;
+  tokensError.value = null;
+  try {
+    const {data, error} = await apiClient.GET(
+      "/api/v1/feeds/{feedSlug}/tokens",
+      {
+        params: {path: {feedSlug: feedSlug.value}},
+      },
+    );
+    if (error) {
+      tokensError.value = formatApiError(error);
+      return;
+    }
+    tokens.value = data ?? [];
+  } finally {
+    tokensLoaded.value = true;
+    loadingTokens.value = false;
+  }
+}
+
+function openIssueTokenModal() {
+  issueTokenError.value = null;
+  newTokenName.value = "";
+  issueTokenOpen.value = true;
+}
+
+async function handleIssueToken() {
+  issuingToken.value = true;
+  issueTokenError.value = null;
+  try {
+    const {data, error} = await apiClient.POST(
+      "/api/v1/feeds/{feedSlug}/tokens",
+      {
+        params: {path: {feedSlug: feedSlug.value}},
+        body: {name: newTokenName.value.trim()},
+      },
+    );
+    if (error || !data) {
+      issueTokenError.value = formatApiError(error);
+      return;
+    }
+    newlyIssuedRawToken.value = data.rawToken;
+    newTokenName.value = "";
+    issueTokenOpen.value = false;
+    toast.add({
+      title: t("feeds.tokenIssued"),
+      icon: "i-lucide-key-round",
+      color: "success",
+    });
+    await loadTokens();
+  } finally {
+    issuingToken.value = false;
+  }
+}
+
+function openRotateModal(tok: FeedToken) {
+  rotateError.value = null;
+  rotateGraceHours.value = 72;
+  rotateTarget.value = tok;
+}
+
+async function handleRotateToken() {
+  if (!rotateTarget.value) return;
+  rotating.value = true;
+  rotateError.value = null;
+  try {
+    const {data, error} = await apiClient.POST(
+      "/api/v1/feeds/{feedSlug}/tokens/{tokenId}/rotate",
+      {
+        params: {
+          path: {feedSlug: feedSlug.value, tokenId: rotateTarget.value.id},
+        },
+        body: {graceHours: rotateGraceHours.value},
+      },
+    );
+    if (error || !data) {
+      rotateError.value = formatApiError(error);
+      return;
+    }
+    newlyIssuedRawToken.value = data.rawToken;
+    rotateTarget.value = null;
+    toast.add({
+      title: t("feeds.tokenRotated"),
+      icon: "i-lucide-refresh-cw",
+      color: "success",
+    });
+    await loadTokens();
+  } finally {
+    rotating.value = false;
+  }
+}
+
+async function confirmRevokeToken() {
+  if (!revokeTarget.value) return;
+  revoking.value = true;
+  try {
+    const {error} = await apiClient.DELETE(
+      "/api/v1/feeds/{feedSlug}/tokens/{tokenId}",
+      {
+        params: {
+          path: {feedSlug: feedSlug.value, tokenId: revokeTarget.value.id},
+        },
+      },
+    );
+    if (error) {
+      tokensError.value = formatApiError(error);
+      return;
+    }
+    revokeTarget.value = null;
+    toast.add({
+      title: t("feeds.tokenRevoked"),
+      icon: "i-lucide-check",
+      color: "success",
+    });
+    await loadTokens();
+  } finally {
+    revoking.value = false;
+  }
+}
+
+async function handleSaveSettings() {
+  savingSettings.value = true;
+  errorMsg.value = null;
+  try {
+    const cidrs = settingsForm.allowedCidrsText
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const {data, error} = await apiClient.PUT("/api/v1/feeds/{feedSlug}", {
+      params: {path: {feedSlug: feedSlug.value}},
+      body: {
+        displayName: settingsForm.displayName.trim(),
+        description: settingsForm.description.trim() || null,
+        authMode: settingsForm.authMode,
+        deliveryMode: settingsForm.deliveryMode,
+        allowAnonymousCatalog: settingsForm.allowAnonymousCatalog,
+        requireAuthenticode: settingsForm.requireAuthenticode,
+        requireFourEyesApproval: settingsForm.requireFourEyesApproval,
+        allowedCidrs: cidrs,
+      },
+    });
+    if (error || !data) {
+      errorMsg.value = formatApiError(error);
+      return;
+    }
+    feed.value = data;
+    auth.notifyFeedsChanged();
+    toast.add({
+      title: t("feeds.settingsSaved"),
+      icon: "i-lucide-check",
+      color: "success",
+    });
+  } finally {
+    savingSettings.value = false;
+  }
+}
+
+async function confirmDeleteFeed() {
+  deletingFeed.value = true;
+  try {
+    const {error} = await apiClient.DELETE("/api/v1/feeds/{feedSlug}", {
+      params: {path: {feedSlug: feedSlug.value}},
+    });
+    if (error) {
+      errorMsg.value = formatApiError(error);
+      deleteFeedOpen.value = false;
+      return;
+    }
+    deleteFeedOpen.value = false;
+    auth.notifyFeedsChanged();
+    toast.add({
+      title: t("feeds.feedDeleted"),
+      icon: "i-lucide-check",
+      color: "success",
+    });
+    await router.push("/feeds");
+  } finally {
+    deletingFeed.value = false;
+  }
+}
+
+function openConnectWithToken(raw?: string) {
+  connectToken.value = raw;
+  connectOpen.value = true;
+}
+
+async function copyRawToken() {
+  if (!newlyIssuedRawToken.value) return;
+  await navigator.clipboard.writeText(newlyIssuedRawToken.value);
+  toast.add({
+    title: t("common.copiedToClipboard"),
+    icon: "i-lucide-check",
+    color: "success",
+  });
+}
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 min-w-0 flex-1">
+    <UDashboardPanel id="feed-detail">
+      <template #header>
+        <UDashboardNavbar>
+          <template #leading>
+            <UDashboardSidebarCollapse/>
+            <UBreadcrumb :items="breadcrumbs"/>
+          </template>
+
+          <template #right>
+            <UButton
+              size="sm"
+              variant="soft"
+              color="neutral"
+              icon="i-lucide-terminal"
+              @click="openConnectWithToken(newlyIssuedRawToken ?? undefined)"
+            >
+              {{ t("feeds.connectSource") }}
+            </UButton>
+            <UButton
+              v-if="canPublishToFeed && feed?.feedType !== 'Virtual'"
+              size="sm"
+              :to="`/publish?feed=${encodeURIComponent(feedSlug)}`"
+              icon="i-lucide-upload"
+            >
+              {{ t("nav.publish") }}
+            </UButton>
+          </template>
+        </UDashboardNavbar>
+
+        <UDashboardToolbar>
+          <template #left>
+            <UTabs
+              v-model="activeTab"
+              :items="tabs"
+              :content="false"
+              variant="link"
+              color="primary"
+              :ui="{
+                root: 'h-full',
+                list: 'h-full items-stretch border-b-0 mb-0 gap-1 p-0',
+                trigger: 'h-full py-0 px-3 rounded-none',
+                indicator: 'bottom-0 h-0.5 rounded-none',
+              }"
+            />
+          </template>
+
+          <template #right>
+            <USkeleton
+              v-if="loadingFeed && !feed"
+              class="hidden h-3.5 w-52 md:block"
+            />
+            <div
+              v-else-if="feed"
+              class="hidden items-center gap-3 font-mono text-xs text-muted md:flex"
+            >
+              <span>/s/{{ feedSlug }}/api</span>
+              <span class="text-dimmed">·</span>
+              <span>{{ feed.authMode }}</span>
+              <span class="text-dimmed">·</span>
+              <span>{{ feed.deliveryMode }}</span>
+            </div>
+          </template>
+        </UDashboardToolbar>
+      </template>
+
+      <template #body>
+        <div class="mx-auto w-full max-w-7xl space-y-6">
+          <UAlert
+            v-if="errorMsg"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-circle-alert"
+            :description="errorMsg"
+          />
+
+          <!-- Packages Tab -->
+          <Transition name="wk-tab" mode="out-in">
+            <div
+              v-if="activeTab === 'packages'"
+              key="packages"
+              class="space-y-4"
+            >
+              <form
+                class="flex flex-wrap items-center justify-between gap-3"
+                @submit.prevent="submitSearch"
+              >
+                <div class="flex flex-1 items-center gap-2 sm:max-w-md">
+                  <UInput
+                    v-model="searchQuery"
+                    icon="i-lucide-search"
+                    :placeholder="t('feeds.searchPlaceholder')"
+                    class="w-full"
+                  >
+                    <template v-if="searchQuery" #trailing>
+                      <UButton
+                        size="xs"
+                        variant="ghost"
+                        color="neutral"
+                        icon="i-lucide-x"
+                        :aria-label="t('common.clear')"
+                        @click="clearSearch"
+                      />
+                    </template>
+                  </UInput>
+                  <UButton
+                    type="submit"
+                    size="sm"
+                    variant="soft"
+                    color="neutral"
+                  >
+                    {{ t("common.search") }}
+                  </UButton>
+                </div>
+
+                <span
+                  v-if="rangeLabel"
+                  class="font-mono text-xs text-muted tabular-nums"
+                >
+                  {{ rangeLabel }}
+                </span>
+              </form>
+
+              <UCard :ui="{ body: 'p-0' }">
+                <TableSkeleton
+                  v-if="loadingPackages && packages.length === 0"
+                  :rows="5"
+                  :columns="6"
+                />
+
+                <UEmpty
+                  v-else-if="packages.length === 0"
+                  variant="naked"
+                  icon="i-lucide-package"
+                  :title="t('feeds.emptyPackagesTitle')"
+                  :description="t('feeds.emptyPackagesDesc')"
+                  :actions="
+                    canPublishToFeed && feed?.feedType !== 'Virtual'
+                      ? [
+                          {
+                            label: t('feeds.publishFirst'),
+                            icon: 'i-lucide-upload',
+                            to: `/publish?feed=${encodeURIComponent(feedSlug)}`,
+                          },
+                        ]
+                      : undefined
+                  "
+                  class="py-12"
+                />
+
+                <UTable
+                  v-else
+                  :data="packages"
+                  :columns="packageColumns"
+                  :loading="loadingPackages"
+                  @select="(_e, row) => openPackage(row.original)"
+                >
+                  <template #defaultName-cell="{ row }">
+                    <NuxtLink
+                      :to="`/feeds/${feedSlug}/packages/${encodeURIComponent(row.original.packageIdentifier)}`"
+                      class="block min-w-0"
+                    >
+                      <div class="truncate font-medium text-highlighted">
+                        {{ row.original.defaultName }}
+                      </div>
+                      <div class="truncate font-mono text-xs text-muted">
+                        {{ row.original.packageIdentifier }} ·
+                        {{ row.original.defaultPublisher }}
+                      </div>
+                    </NuxtLink>
+                  </template>
+
+                  <template #latestVersion-cell="{ row }">
+                    <span
+                      class="font-mono text-xs text-highlighted tabular-nums"
+                    >
+                      {{ row.original.latestVersion ?? "—" }}
+                    </span>
+                  </template>
+
+                  <template #latestStatus-cell="{ row }">
+                    <StatusDot
+                      :tone="statusTone(row.original.latestStatus)"
+                      :label="statusLabel(row.original.latestStatus)"
+                    />
+                  </template>
+
+                  <template #versionCount-cell="{ row }">
+                    <span class="font-mono text-xs text-muted tabular-nums">
+                      {{ formatNumber(row.original.versionCount, locale) }}
+                    </span>
+                  </template>
+
+                  <template #totalDownloads-cell="{ row }">
+                    <span
+                      class="font-mono text-xs font-medium text-highlighted tabular-nums"
+                    >
+                      {{ formatNumber(row.original.totalDownloads, locale) }}
+                    </span>
+                  </template>
+
+                  <template #updatedAt-cell="{ row }">
+                    <span class="font-mono text-xs text-muted tabular-nums">
+                      {{ formatShortDate(row.original.updatedAt, locale) }}
+                    </span>
+                  </template>
+                </UTable>
+              </UCard>
+
+              <div v-if="totalPackages > pageSize" class="flex justify-end">
+                <UPagination
+                  v-model:page="page"
+                  :items-per-page="pageSize"
+                  :total="totalPackages"
+                  size="sm"
+                />
+              </div>
+            </div>
+
+            <!-- Tokens Tab -->
+            <div
+              v-else-if="activeTab === 'tokens'"
+              key="tokens"
+              class="space-y-4"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 class="text-sm font-medium text-highlighted">
+                    {{ t("feeds.tokensTitle") }}
+                  </h2>
+                  <p class="mt-0.5 text-xs text-muted">
+                    {{ t("feeds.tokensSubtitle") }}
+                  </p>
+                </div>
+                <UButton
+                  size="sm"
+                  icon="i-lucide-plus"
+                  @click="openIssueTokenModal"
+                >
+                  {{ t("feeds.issueToken") }}
+                </UButton>
+              </div>
+
+              <UAlert
+                v-if="tokensError"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-circle-alert"
+                :description="tokensError"
+              />
+
+              <UAlert
+                v-if="newlyIssuedRawToken"
+                color="success"
+                variant="subtle"
+                icon="i-lucide-key-round"
+                :title="t('feeds.rawTokenBanner')"
+              >
+                <template #description>
+                  <div class="mt-2 space-y-2.5">
+                    <div
+                      class="break-all rounded-lg border border-default bg-default px-3 py-2 font-mono text-xs text-highlighted"
+                    >
+                      {{ newlyIssuedRawToken }}
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <UButton
+                        size="xs"
+                        variant="soft"
+                        color="neutral"
+                        icon="i-lucide-copy"
+                        @click="copyRawToken"
+                      >
+                        {{ t("common.copy") }}
+                      </UButton>
+                      <UButton
+                        size="xs"
+                        variant="soft"
+                        icon="i-lucide-terminal"
+                        @click="
+                          openConnectWithToken(newlyIssuedRawToken ?? undefined)
+                        "
+                      >
+                        {{ t("feeds.useInOnboarding") }}
+                      </UButton>
+                    </div>
+                  </div>
+                </template>
+              </UAlert>
+
+              <UCard :ui="{ body: 'p-0' }">
+                <TableSkeleton
+                  v-if="(loadingTokens || !tokensLoaded) && tokens.length === 0"
+                  :rows="3"
+                  :columns="5"
+                />
+
+                <UEmpty
+                  v-else-if="tokens.length === 0"
+                  variant="naked"
+                  icon="i-lucide-key-round"
+                  :title="t('common.noData')"
+                  class="py-10"
+                />
+
+                <UTable v-else :data="tokens" :columns="tokenColumns">
+                  <template #name-cell="{ row }">
+                    <div>
+                      <div class="font-medium text-highlighted">
+                        {{ row.original.name }}
+                      </div>
+                      <div class="font-mono text-xs text-muted">
+                        {{ row.original.prefix }}…
+                        <span v-if="row.original.scopes.length > 0">
+                          · {{ row.original.scopes.join(", ") }}
+                        </span>
+                      </div>
+                    </div>
+                  </template>
+
+                  <template #isExpired-cell="{ row }">
+                    <StatusDot
+                      :tone="
+                        row.original.isExpired
+                          ? 'error'
+                          : row.original.graceUntil
+                            ? 'warning'
+                            : 'success'
+                      "
+                      :label="
+                        row.original.isExpired
+                          ? t('common.inactive')
+                          : t('common.active')
+                      "
+                    />
+                  </template>
+
+                  <template #graceUntil-cell="{ row }">
+                    <span class="font-mono text-xs text-muted tabular-nums">
+                      {{ formatDateTime(row.original.graceUntil, locale) }}
+                    </span>
+                  </template>
+
+                  <template #lastUsedAt-cell="{ row }">
+                    <span class="font-mono text-xs text-muted tabular-nums">
+                      {{ formatDateTime(row.original.lastUsedAt, locale) }}
+                    </span>
+                  </template>
+
+                  <template #actions-cell="{ row }">
+                    <div class="inline-flex items-center justify-end gap-1">
+                      <UButton
+                        size="xs"
+                        variant="soft"
+                        color="neutral"
+                        icon="i-lucide-refresh-cw"
+                        @click="openRotateModal(row.original)"
+                      >
+                        {{ t("feeds.rotate") }}
+                      </UButton>
+                      <UButton
+                        size="xs"
+                        color="error"
+                        variant="ghost"
+                        icon="i-lucide-trash-2"
+                        :aria-label="t('feeds.revoke')"
+                        @click="revokeTarget = row.original"
+                      />
+                    </div>
+                  </template>
+                </UTable>
+              </UCard>
+            </div>
+
+            <!-- Settings Tab -->
+            <div v-else key="settings" class="max-w-3xl space-y-6">
+              <UCard :title="t('feeds.settingsTab')">
+                <div v-if="loadingFeed" class="space-y-4" aria-busy="true">
+                  <div class="space-y-2">
+                    <USkeleton class="h-3.5 w-28"/>
+                    <USkeleton class="h-9 w-full"/>
+                  </div>
+                  <div class="space-y-2">
+                    <USkeleton class="h-3.5 w-24"/>
+                    <USkeleton class="h-16 w-full"/>
+                  </div>
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <div class="space-y-2">
+                      <USkeleton class="h-3.5 w-24"/>
+                      <USkeleton class="h-9 w-full"/>
+                    </div>
+                    <div class="space-y-2">
+                      <USkeleton class="h-3.5 w-24"/>
+                      <USkeleton class="h-9 w-full"/>
+                    </div>
+                  </div>
+                  <USkeleton class="h-24 w-full rounded-lg"/>
+                  <div class="flex justify-end pt-2">
+                    <USkeleton class="h-9 w-24"/>
+                  </div>
+                </div>
+                <form
+                  v-else
+                  class="space-y-4"
+                  @submit.prevent="handleSaveSettings"
+                >
+                  <UFormField :label="t('feeds.displayName')" required>
+                    <UInput
+                      v-model="settingsForm.displayName"
+                      required
+                      class="w-full"
+                    />
+                  </UFormField>
+
+                  <UFormField :label="t('common.description')">
+                    <UTextarea
+                      v-model="settingsForm.description"
+                      :rows="2"
+                      class="w-full"
+                    />
+                  </UFormField>
+
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField :label="t('feeds.authMode')">
+                      <USelect
+                        v-model="settingsForm.authMode"
+                        :items="authModeOptions"
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('feeds.deliveryMode')">
+                      <USelect
+                        v-model="settingsForm.deliveryMode"
+                        :items="deliveryModeOptions"
+                        class="w-full"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <div
+                    class="space-y-3 rounded-lg border border-default bg-muted/40 p-4"
+                  >
+                    <USwitch
+                      v-model="settingsForm.allowAnonymousCatalog"
+                      :label="t('feeds.allowAnonymousCatalog')"
+                    />
+                    <USwitch
+                      v-model="settingsForm.requireFourEyesApproval"
+                      :label="t('feeds.requireFourEyes')"
+                    />
+                    <USwitch
+                      v-model="settingsForm.requireAuthenticode"
+                      :label="t('feeds.requireAuthenticode')"
+                    />
+                  </div>
+
+                  <UFormField :label="t('feeds.allowedCidrs')">
+                    <UTextarea
+                      v-model="settingsForm.allowedCidrsText"
+                      :rows="3"
+                      class="w-full font-mono"
+                    />
+                  </UFormField>
+
+                  <div class="flex justify-end pt-2">
+                    <UButton type="submit" :loading="savingSettings">
+                      {{ t("common.save") }}
+                    </UButton>
+                  </div>
+                </form>
+              </UCard>
+
+              <UCard
+                :title="t('feeds.dangerZone')"
+                :description="t('feeds.dangerZoneDesc')"
+                :ui="{ root: 'ring-error/30' }"
+              >
+                <div class="flex justify-end">
+                  <UButton
+                    color="error"
+                    variant="soft"
+                    icon="i-lucide-trash-2"
+                    @click="deleteFeedOpen = true"
+                  >
+                    {{ t("feeds.deleteFeed") }}
+                  </UButton>
+                </div>
+              </UCard>
+            </div>
+          </Transition>
+        </div>
+
+        <!-- Issue Token Modal -->
+        <UModal
+          v-model:open="issueTokenOpen"
+          :title="t('feeds.issueToken')"
+          :ui="{ content: 'sm:max-w-md' }"
+        >
+          <template #body>
+            <form
+              id="issue-token-form"
+              class="space-y-4"
+              @submit.prevent="handleIssueToken"
+            >
+              <UAlert
+                v-if="issueTokenError"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-circle-alert"
+                :description="issueTokenError"
+              />
+              <UFormField :label="t('feeds.tokenName')" required>
+                <UInput
+                  v-model="newTokenName"
+                  placeholder="gpo-workstations"
+                  required
+                  autofocus
+                  class="w-full"
+                />
+              </UFormField>
+            </form>
+          </template>
+
+          <template #footer>
+            <UButton
+              variant="ghost"
+              color="neutral"
+              :disabled="issuingToken"
+              @click="issueTokenOpen = false"
+            >
+              {{ t("common.cancel") }}
+            </UButton>
+            <UButton
+              type="submit"
+              form="issue-token-form"
+              :loading="issuingToken"
+            >
+              {{ t("common.create") }}
+            </UButton>
+          </template>
+        </UModal>
+
+        <!-- Rotate Token Modal -->
+        <UModal
+          :open="Boolean(rotateTarget)"
+          :title="t('feeds.rotateTitle')"
+          :ui="{ content: 'sm:max-w-md' }"
+          @update:open="
+            (val) => {
+              if (!val) rotateTarget = null;
+            }
+          "
+        >
+          <template #body>
+            <form
+              id="rotate-token-form"
+              class="space-y-4"
+              @submit.prevent="handleRotateToken"
+            >
+              <UAlert
+                v-if="rotateError"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-circle-alert"
+                :description="rotateError"
+              />
+              <UFormField :label="t('feeds.graceHours')">
+                <UInput
+                  v-model.number="rotateGraceHours"
+                  type="number"
+                  min="0"
+                  max="2160"
+                  class="w-full font-mono tabular-nums"
+                />
+              </UFormField>
+            </form>
+          </template>
+
+          <template #footer>
+            <UButton
+              variant="ghost"
+              color="neutral"
+              :disabled="rotating"
+              @click="rotateTarget = null"
+            >
+              {{ t("common.cancel") }}
+            </UButton>
+            <UButton type="submit" form="rotate-token-form" :loading="rotating">
+              {{ t("feeds.rotate") }}
+            </UButton>
+          </template>
+        </UModal>
+
+        <!-- Revoke Token Confirm -->
+        <ConfirmModal
+          :open="Boolean(revokeTarget)"
+          :title="t('feeds.revokeConfirmTitle')"
+          :description="
+            t('feeds.revokeConfirmDesc', { name: revokeTarget?.name ?? '' })
+          "
+          :confirm-label="t('feeds.revoke')"
+          :loading="revoking"
+          @update:open="
+            (val) => {
+              if (!val) revokeTarget = null;
+            }
+          "
+          @confirm="confirmRevokeToken"
+        />
+
+        <!-- Delete Feed Confirm -->
+        <ConfirmModal
+          v-model:open="deleteFeedOpen"
+          :title="t('feeds.deleteConfirmTitle')"
+          :description="
+            t('feeds.deleteConfirmDesc', {
+              name: feed?.displayName ?? feedSlug,
+            })
+          "
+          :confirm-label="t('feeds.deleteFeed')"
+          :loading="deletingFeed"
+          @confirm="confirmDeleteFeed"
+        />
+
+        <ConnectSourceModal
+          v-model:open="connectOpen"
+          :feed-slug="feedSlug"
+          :initial-token="connectToken"
+        />
+      </template>
+    </UDashboardPanel>
+  </div>
+</template>

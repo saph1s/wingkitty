@@ -16,6 +16,8 @@
     "api:generate": "openapi-typescript http://localhost:5080/openapi/v1.json -o app/api/schema.d.ts"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^6.0.0",
+    "@fontsource/ibm-plex-sans": "^6.0.0",
     "@iconify-json/lucide": "^1.2.168",
     "@iconify-json/simple-icons": "^1.2.107",
     "@nuxt/ui": "^4.13.3",

@@ -1,0 +1,131 @@
+import {defineStore} from "pinia";
+import {apiClient, formatApiError} from "~/api/client";
+import type {components} from "~/api/schema";
+
+export type AuthMeResponse = components["schemas"]["AuthMeResponse"];
+
+export const useAuthStore = defineStore("auth", () => {
+  const session = ref<AuthMeResponse | null>(null);
+  const loaded = ref(false);
+  const loading = ref(false);
+  const feedsVersion = ref(0);
+  let inflightSession: Promise<AuthMeResponse | null> | null = null;
+
+  function notifyFeedsChanged() {
+    feedsVersion.value++;
+  }
+
+  const isAuthenticated = computed(() => session.value?.authenticated === true);
+  const setupRequired = computed(() => session.value?.setupRequired === true);
+  const oidcEnabled = computed(() => session.value?.oidcEnabled === true);
+  const globalPermissions = computed(
+    () => session.value?.globalPermissions ?? [],
+  );
+
+  function hasGlobalPermission(permission: string): boolean {
+    return globalPermissions.value.includes(permission);
+  }
+
+  const canManageRbac = computed(
+    () =>
+      hasGlobalPermission("system.roles.manage") ||
+      hasGlobalPermission("system.users.manage") ||
+      hasGlobalPermission("system.groups.manage"),
+  );
+
+  const canCreateFeed = computed(() =>
+    hasGlobalPermission("system.feeds.create"),
+  );
+
+  async function fetchSession(force = false): Promise<AuthMeResponse | null> {
+    if (loaded.value && !force) return session.value;
+    if (inflightSession && !force) return inflightSession;
+
+    loading.value = true;
+    const request = (async () => {
+      try {
+        const {data, error} = await apiClient.GET("/api/v1/auth/me");
+        if (!error && data) {
+          session.value = data;
+          loaded.value = true;
+        }
+        return session.value;
+      } catch {
+        return session.value;
+      } finally {
+        loading.value = false;
+        inflightSession = null;
+      }
+    })();
+
+    inflightSession = request;
+    return request;
+  }
+
+  async function loginLocal(
+    username: string,
+    password: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const {data, error} = await apiClient.POST("/api/v1/auth/login", {
+      body: {username, password},
+    });
+    if (error || !data) {
+      return {
+        ok: false,
+        error: formatApiError(error, "Invalid credentials"),
+      };
+    }
+    session.value = data;
+    loaded.value = true;
+    return {ok: true};
+  }
+
+  async function setupInitialAdmin(payload: {
+    username: string;
+    password: string;
+    email?: string | null;
+    displayName?: string | null;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const {data, error} = await apiClient.POST("/api/v1/auth/setup", {
+      body: {
+        username: payload.username,
+        password: payload.password,
+        email: payload.email || null,
+        displayName: payload.displayName || null,
+      },
+    });
+    if (error || !data) {
+      return {
+        ok: false,
+        error: formatApiError(error, "Initial setup failed"),
+      };
+    }
+    session.value = data;
+    loaded.value = true;
+    return {ok: true};
+  }
+
+  async function logout(): Promise<void> {
+    await apiClient.POST("/api/v1/auth/logout");
+    await fetchSession(true);
+  }
+
+  return {
+    session,
+    loaded,
+    loading,
+    feedsVersion,
+    isAuthenticated,
+    setupRequired,
+    oidcEnabled,
+    globalPermissions,
+    canManageRbac,
+    canCreateFeed,
+    hasGlobalPermission,
+    notifyFeedsChanged,
+    fetchSession,
+    loginLocal,
+    setupInitialAdmin,
+    logout,
+  };
+});

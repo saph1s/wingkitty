@@ -1117,6 +1117,20 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@fontsource/ibm-plex-mono@npm:^6.0.0":
+  version: 6.0.0
+  resolution: "@fontsource/ibm-plex-mono@npm:6.0.0"
+  checksum: 10c0/37b659a441f64bccee8cd412adcbc4a7e9129f9076dd900cb7632e08d7028bab996f43700efcc5b7cce3a4907ecf4a061427c8daad7392c71d3f5ae84bf6e2ae
+  languageName: node
+  linkType: hard
+
+"@fontsource/ibm-plex-sans@npm:^6.0.0":
+  version: 6.0.0
+  resolution: "@fontsource/ibm-plex-sans@npm:6.0.0"
+  checksum: 10c0/8637e3bfdcfac170b150c185cfa3505740d68188266f4001a594dc9d2dffe1f49fdd5a37b6867e732e37815501517fc38919bc771a2b17036f2d328f33a18787
+  languageName: node
+  linkType: hard
+
 "@humanfs/core@npm:^0.19.2":
   version: 0.19.2
   resolution: "@humanfs/core@npm:0.19.2"
@@ -12314,6 +12328,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "wingkitty-web@workspace:."
   dependencies:
+    "@fontsource/ibm-plex-mono": "npm:^6.0.0"
+    "@fontsource/ibm-plex-sans": "npm:^6.0.0"
     "@iconify-json/lucide": "npm:^1.2.168"
     "@iconify-json/simple-icons": "npm:^1.2.107"
     "@nuxt/devtools": "npm:^4.4.0"

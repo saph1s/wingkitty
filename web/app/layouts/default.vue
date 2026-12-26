@@ -1,97 +1,263 @@
 <script setup lang="ts">
-const {t, locale, setLocale} = useI18n();
-const colorMode = useColorMode();
+import type {CommandPaletteGroup, CommandPaletteItem, NavigationMenuItem,} from "@nuxt/ui";
+import {apiClient} from "~/api/client";
+import type {components} from "~/api/schema";
+import {useAuthStore} from "~/stores/auth";
 
-const navItems = computed(() => [
-  {label: t("nav.dashboard"), icon: "i-lucide-layout-dashboard", to: "/"},
-  {label: t("nav.feeds"), icon: "i-lucide-layers", to: "/", disabled: true},
-  {
-    label: t("nav.catalog"),
-    icon: "i-lucide-package",
-    to: "/",
-    disabled: true,
-  },
-  {label: t("nav.publish"), icon: "i-lucide-upload", to: "/", disabled: true},
-  {
-    label: t("nav.approvals"),
-    icon: "i-lucide-shield-check",
-    to: "/",
-    disabled: true,
-  },
-  {
-    label: t("nav.mirror"),
-    icon: "i-lucide-git-fork",
-    to: "/",
-    disabled: true,
-  },
-  {
-    label: t("nav.profiles"),
-    icon: "i-lucide-laptop",
-    to: "/",
-    disabled: true,
-  },
-  {
-    label: t("nav.settings"),
-    icon: "i-lucide-settings",
-    to: "/",
-    disabled: true,
-  },
-]);
+type FeedSummary = components["schemas"]["FeedSummaryDto"];
+
+const {t, locale, setLocale} = useI18n();
+const auth = useAuthStore();
+
+const sidebarFeeds = ref<FeedSummary[]>([]);
+
+async function loadQuickFeeds() {
+  try {
+    const {data} = await apiClient.GET("/api/v1/feeds");
+    if (data) sidebarFeeds.value = data;
+  } catch {
+    // Non-blocking: sidebar command palette degrades gracefully when API is offline
+  }
+}
+
+onMounted(async () => {
+  await auth.fetchSession();
+  void loadQuickFeeds();
+});
+
+watch([() => auth.isAuthenticated, () => auth.feedsVersion], () => {
+  void loadQuickFeeds();
+});
+
+const navGroups = computed<NavigationMenuItem[][]>(() => {
+  const registryItems: NavigationMenuItem[] = [
+    {
+      label: t("nav.sectionRegistry"),
+      type: "label",
+    },
+    {
+      label: t("nav.dashboard"),
+      icon: "i-lucide-layout-dashboard",
+      to: "/",
+      exact: true,
+    },
+    {
+      label: t("nav.feeds"),
+      icon: "i-lucide-layers",
+      to: "/feeds",
+      badge:
+        sidebarFeeds.value.length > 0
+          ? String(sidebarFeeds.value.length)
+          : undefined,
+    },
+  ];
+
+  if (auth.isAuthenticated) {
+    registryItems.push({
+      label: t("nav.publish"),
+      icon: "i-lucide-upload",
+      to: "/publish",
+    });
+  }
+
+  const groups: NavigationMenuItem[][] = [registryItems];
+
+  if (auth.canManageRbac) {
+    groups.push([
+      {
+        label: t("nav.sectionAdmin"),
+        type: "label",
+      },
+      {
+        label: t("nav.rbac"),
+        icon: "i-lucide-shield-check",
+        to: "/settings/rbac",
+      },
+    ]);
+  }
+
+  return groups;
+});
+
+const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
+  const navCommands: CommandPaletteItem[] = [
+    {
+      id: "nav-overview",
+      label: t("nav.dashboard"),
+      icon: "i-lucide-layout-dashboard",
+      to: "/",
+    },
+    {
+      id: "nav-feeds",
+      label: t("nav.feeds"),
+      icon: "i-lucide-layers",
+      to: "/feeds",
+    },
+  ];
+
+  if (auth.isAuthenticated) {
+    navCommands.push({
+      id: "nav-publish",
+      label: t("nav.publish"),
+      icon: "i-lucide-upload",
+      to: "/publish",
+    });
+  }
+
+  if (auth.canManageRbac) {
+    navCommands.push({
+      id: "nav-rbac",
+      label: t("nav.rbac"),
+      icon: "i-lucide-shield-check",
+      to: "/settings/rbac",
+    });
+  }
+
+  const groups: CommandPaletteGroup<CommandPaletteItem>[] = [
+    {
+      id: "navigation",
+      label: t("nav.commandNavigation"),
+      items: navCommands,
+    },
+  ];
+
+  if (sidebarFeeds.value.length > 0) {
+    groups.push({
+      id: "feeds",
+      label: t("nav.feeds"),
+      items: sidebarFeeds.value.map((f) => ({
+        id: `feed-${f.slug}`,
+        label: f.displayName,
+        suffix: f.slug,
+        icon: "i-lucide-package",
+        to: `/feeds/${f.slug}`,
+      })),
+    });
+  }
+
+  groups.push({
+    id: "preferences",
+    label: t("nav.commandPreferences"),
+    items: [
+      {
+        id: "switch-locale",
+        label:
+          locale.value === "en"
+            ? t("nav.switchToRussian")
+            : t("nav.switchToEnglish"),
+        icon: "i-lucide-languages",
+        onSelect: () => toggleLocale(),
+      },
+    ],
+  });
+
+  return groups;
+});
 
 function toggleLocale() {
   setLocale(locale.value === "en" ? "ru" : "en");
 }
-
-function toggleColorMode() {
-  colorMode.preference = colorMode.value === "dark" ? "light" : "dark";
-}
 </script>
 
 <template>
-  <div class="flex min-h-screen bg-default text-default">
-    <aside
-      class="flex w-64 shrink-0 flex-col border-r border-default bg-elevated/50 p-4"
+  <UDashboardGroup storage="local" storage-key="wingkitty-shell" unit="px">
+    <UDashboardSidebar
+      id="main-sidebar"
+      collapsible
+      resizable
+      :min-size="220"
+      :default-size="248"
+      :max-size="300"
+      :ui="{
+        root: 'bg-muted',
+        footer: 'border-t border-default px-3 py-2.5',
+      }"
     >
-      <div class="mb-6 flex items-center gap-2.5 px-2">
-        <UIcon name="i-lucide-cat" class="size-6 text-primary"/>
-        <div>
-          <div class="text-base font-semibold leading-tight">
-            {{ t("app.name") }}
-          </div>
-          <div class="text-xs text-muted">{{ t("app.tagline") }}</div>
-        </div>
-      </div>
-
-      <UNavigationMenu
-        orientation="vertical"
-        :items="navItems"
-        class="flex-1"
-      />
-
-      <div
-        class="mt-4 flex items-center justify-between border-t border-default pt-3"
-      >
-        <UButton
-          size="xs"
-          variant="ghost"
-          color="neutral"
-          icon="i-lucide-languages"
-          @click="toggleLocale"
+      <template #header="{ collapsed }">
+        <NuxtLink
+          to="/"
+          class="flex min-w-0 items-center gap-2 text-highlighted"
+          :class="collapsed ? 'mx-auto' : 'w-full'"
         >
-          {{ locale.toUpperCase() }}
-        </UButton>
-        <UButton
-          size="xs"
-          variant="ghost"
-          color="neutral"
-          :icon="colorMode.value === 'dark' ? 'i-lucide-sun' : 'i-lucide-moon'"
-          @click="toggleColorMode"
-        />
-      </div>
-    </aside>
+          <UIcon name="i-lucide-cat" class="size-5 shrink-0 text-primary"/>
+          <span v-if="!collapsed" class="truncate text-base font-semibold">
+            {{ t("app.name") }}
+          </span>
+        </NuxtLink>
+      </template>
 
-    <main class="flex-1 overflow-y-auto p-6 lg:p-8">
-      <slot/>
-    </main>
-  </div>
+      <template #default="{ collapsed }">
+        <UDashboardSearchButton
+          :collapsed="collapsed"
+          :label="t('common.search')"
+          variant="outline"
+          color="neutral"
+          class="w-full"
+        />
+
+        <UNavigationMenu
+          :collapsed="collapsed"
+          :items="navGroups"
+          orientation="vertical"
+          tooltip
+        />
+
+        <div
+          v-if="auth.loaded && !auth.isAuthenticated"
+          class="mt-auto flex items-center gap-1 pt-2"
+          :class="collapsed ? 'flex-col' : 'justify-between'"
+        >
+          <UButton
+            size="xs"
+            variant="ghost"
+            color="neutral"
+            icon="i-lucide-languages"
+            :square="collapsed"
+            :title="t('nav.switchLanguage')"
+            @click="toggleLocale"
+          >
+            <span v-if="!collapsed" class="font-mono">
+              {{ locale.toUpperCase() }}
+            </span>
+          </UButton>
+          <UColorModeButton size="xs"/>
+        </div>
+      </template>
+
+      <template #footer="{ collapsed }">
+        <div
+          v-if="!auth.loaded"
+          class="flex items-center gap-2.5 px-2 py-2"
+          :class="collapsed ? 'justify-center' : 'w-full'"
+        >
+          <USkeleton class="size-7 shrink-0 rounded-full"/>
+          <div v-if="!collapsed" class="min-w-0 flex-1 space-y-1.5">
+            <USkeleton class="h-3.5 w-24"/>
+            <USkeleton class="h-3 w-32"/>
+          </div>
+        </div>
+
+        <UserMenu v-else-if="auth.isAuthenticated" :collapsed="collapsed"/>
+
+        <UButton
+          v-else
+          to="/login"
+          block
+          size="sm"
+          color="neutral"
+          variant="soft"
+          icon="i-lucide-log-in"
+          :square="collapsed"
+          :label="collapsed ? undefined : t('nav.signIn')"
+        />
+      </template>
+    </UDashboardSidebar>
+
+    <UDashboardSearch
+      :groups="searchGroups"
+      :placeholder="t('common.search')"
+    />
+
+    <slot/>
+  </UDashboardGroup>
 </template>
