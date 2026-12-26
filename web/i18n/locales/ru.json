@@ -1,0 +1,31 @@
+{
+  "app": {
+    "name": "WingKitty",
+    "tagline": "Корпоративный self-hosted WinGet сервер"
+  },
+  "nav": {
+    "dashboard": "Обзор",
+    "feeds": "Фиды",
+    "catalog": "Пакеты",
+    "publish": "Публикация",
+    "approvals": "Одобрения",
+    "mirror": "Зеркало winget-pkgs",
+    "profiles": "Профили",
+    "settings": "Настройки"
+  },
+  "dashboard": {
+    "title": "Обзор системы",
+    "subtitle": "Состояние сервера, криптографии и телеметрия репозиториев.",
+    "storageProvider": "Хранилище",
+    "deliveryMode": "Режим отдачи",
+    "signingAlgorithm": "Алгоритм подписи",
+    "pqcReady": "Постквантовый (PQC)",
+    "pqcFallback": "Классический fallback",
+    "airGap": "Режим Air-Gap",
+    "enabled": "Включён",
+    "disabled": "Выключен",
+    "downloadsChartTitle": "Скачивания пакетов (за 14 дней)",
+    "downloadsChartSubtitle": "На базе Unovis — реальная телеметрия появится после первых установок из фидов.",
+    "apiUnavailable": "Бэкенд API сейчас недоступен. Запустите WingKitty.Api для отображения живого статуса."
+  }
+}

@@ -1,0 +1,68 @@
+# syntax=docker/dockerfile:1.7
+# WingKitty multi-stage rootless OCI Containerfile (Podman & Docker compatible)
+# Runtime base: Ubuntu 26.04 (Resolute) via mcr.microsoft.com/dotnet/aspnet:11.0 (OpenSSL 3.5+ for native .NET 11 PQC)
+
+# ------------------------------------------------------------------------------
+# Stage 1: Build Nuxt 4 + Nuxt UI v4 + Unovis static SPA (Node.js 24 + Yarn 4)
+# ------------------------------------------------------------------------------
+FROM docker.io/library/node:24-slim AS web-build
+WORKDIR /src/web
+
+RUN corepack enable
+
+COPY web/package.json web/yarn.lock web/.yarnrc.yml ./
+RUN yarn install --immutable
+
+COPY web/ ./
+RUN yarn generate
+
+# ------------------------------------------------------------------------------
+# Stage 2: Build & publish .NET 11 Minimal API host with embedded SPA
+# ------------------------------------------------------------------------------
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS dotnet-build
+WORKDIR /src
+
+COPY WingKitty.slnx Directory.Build.props Directory.Packages.props NuGet.Config global.json .editorconfig LICENSE.md ./
+COPY src/WingKitty.Protocol/WingKitty.Protocol.csproj src/WingKitty.Protocol/
+COPY src/WingKitty.Analyzers/WingKitty.Analyzers.csproj src/WingKitty.Analyzers/
+COPY src/WingKitty.Core/WingKitty.Core.csproj src/WingKitty.Core/
+COPY src/WingKitty.Api/WingKitty.Api.csproj src/WingKitty.Api/
+
+RUN dotnet restore src/WingKitty.Api/WingKitty.Api.csproj --disable-build-servers
+
+COPY src/ src/
+COPY --from=web-build /src/web/.output/public/ src/WingKitty.Api/wwwroot/
+
+RUN dotnet publish src/WingKitty.Api/WingKitty.Api.csproj \
+    -c Release \
+    --no-restore \
+    --disable-build-servers \
+    -o /app/publish
+
+# ------------------------------------------------------------------------------
+# Stage 3: Minimal rootless runtime (OpenSSL 3.5+ PQC + msitools)
+# ------------------------------------------------------------------------------
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       ca-certificates \
+       curl \
+       msitools \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/wingkitty/blobs /etc/wingkitty/certs \
+    && chown -R "$APP_UID:$APP_UID" /app /var/lib/wingkitty /etc/wingkitty
+
+COPY --from=dotnet-build --chown=$APP_UID:$APP_UID /app/publish/ ./
+
+# Rootless custom corporate Root CA support (OpenSSL 3.5 / .NET 11 reads SSL_CERT_DIR without root)
+ENV ASPNETCORE_URLS=http://+:8080 \
+    DOTNET_EnableDiagnostics=0 \
+    SSL_CERT_DIR=/etc/wingkitty/certs:/etc/ssl/certs \
+    WingKitty__Storage__LocalPath=/var/lib/wingkitty/blobs
+
+USER $APP_UID
+EXPOSE 8080
+
+ENTRYPOINT ["dotnet", "wingkitty-server.dll"]

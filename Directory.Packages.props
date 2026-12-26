@@ -1,0 +1,53 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ASP.NET Core & OpenAPI -->
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0"/>
+    <PackageVersion Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" Version="11.0.0"/>
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.0"/>
+    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.0"/>
+    <PackageVersion Include="Scalar.AspNetCore" Version="3.4.1"/>
+
+    <!-- EF Core 11 & PostgreSQL 18 -->
+    <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="11.0.0"/>
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.0"/>
+    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0"/>
+
+    <!-- Background Jobs & Storage -->
+    <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.16.0"/>
+    <PackageVersion Include="Quartz.Serialization.SystemTextJson" Version="3.16.0"/>
+    <PackageVersion Include="AWSSDK.S3" Version="4.0.24"/>
+
+    <!-- Protocol, Analyzers & Cryptography -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2"/>
+    <PackageVersion Include="PeNet" Version="6.1.3"/>
+    <PackageVersion Include="Konscious.Security.Cryptography.Argon2" Version="1.3.1"/>
+
+    <!-- Logging, Health & Observability (NLog 6 + OpenTelemetry + Sentry) -->
+    <PackageVersion Include="NLog.Web.AspNetCore" Version="6.3.0"/>
+    <PackageVersion Include="Sentry.AspNetCore" Version="7.1.0"/>
+    <PackageVersion Include="Sentry.OpenTelemetry.Exporter" Version="7.1.0"/>
+    <PackageVersion Include="OpenTelemetry.Api" Version="1.15.3"/>
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.15.3"/>
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.15.3"/>
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.15.1"/>
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.15.0"/>
+    <PackageVersion Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="1.15.0-beta.1"/>
+    <PackageVersion Include="AspNetCore.HealthChecks.NpgSql" Version="9.0.0"/>
+
+    <!-- Security transitive pinning -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1"/>
+
+    <!-- CLI -->
+    <PackageVersion Include="System.CommandLine" Version="2.0.0"/>
+
+    <!-- Testing (Microsoft.Testing.Platform v2 + xUnit v3 4.x) -->
+    <PackageVersion Include="xunit.v3" Version="4.0.4"/>
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.0"/>
+    <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0"/>
+  </ItemGroup>
+</Project>

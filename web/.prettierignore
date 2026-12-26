@@ -1,0 +1,9 @@
+.nuxt
+.output
+.nitro
+.cache
+.data
+dist
+node_modules
+yarn.lock
+app/api/schema.d.ts

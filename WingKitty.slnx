@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WingKitty.Protocol/WingKitty.Protocol.csproj"/>
+    <Project Path="src/WingKitty.Analyzers/WingKitty.Analyzers.csproj"/>
+    <Project Path="src/WingKitty.Core/WingKitty.Core.csproj"/>
+    <Project Path="src/WingKitty.Api/WingKitty.Api.csproj"/>
+    <Project Path="src/WingKitty.Cli/WingKitty.Cli.csproj"/>
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WingKitty.UnitTests/WingKitty.UnitTests.csproj"/>
+    <Project Path="tests/WingKitty.IntegrationTests/WingKitty.IntegrationTests.csproj"/>
+  </Folder>
+</Solution>

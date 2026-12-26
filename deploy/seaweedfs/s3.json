@@ -1,0 +1,20 @@
+{
+  "identities": [
+    {
+      "name": "wingkitty",
+      "credentials": [
+        {
+          "accessKey": "wingkitty",
+          "secretKey": "wingkitty_s3_change_me"
+        }
+      ],
+      "actions": [
+        "Admin",
+        "Read",
+        "List",
+        "Tagging",
+        "Write"
+      ]
+    }
+  ]
+}

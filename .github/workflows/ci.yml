@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dotnet:
+    name: .NET 11 Build & Tests (MTP v2)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Restore & Build
+        run: dotnet build WingKitty.slnx -c Release
+
+      - name: Run Unit & HTTP Integration Tests (MTP v2)
+        run: dotnet test --solution WingKitty.slnx -c Release --no-build
+
+  web:
+    name: Web Frontend (Nuxt 4 + Yarn 4)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 & Corepack
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: corepack enable
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Format check
+        run: yarn format:check
+
+      - name: Lint
+        run: yarn lint
+
+      - name: Typecheck
+        run: yarn typecheck
+
+      - name: Generate static SPA
+        run: yarn generate
+
+  container:
+    name: OCI Containerfile Build
+    runs-on: ubuntu-latest
+    needs: [ dotnet, web ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build OCI image
+        run: docker build -f deploy/Containerfile -t wingkitty:ci .

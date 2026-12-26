@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>WingKitty.Api</RootNamespace>
+    <AssemblyName>wingkitty-server</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AspNetCore.HealthChecks.NpgSql"/>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect"/>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi"/>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="NLog.Web.AspNetCore"/>
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol"/>
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore"/>
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting"/>
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore"/>
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http"/>
+    <PackageReference Include="Scalar.AspNetCore"/>
+    <PackageReference Include="Sentry.AspNetCore"/>
+    <PackageReference Include="Sentry.OpenTelemetry.Exporter"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WingKitty.Protocol\WingKitty.Protocol.csproj"/>
+    <ProjectReference Include="..\WingKitty.Analyzers\WingKitty.Analyzers.csproj"/>
+    <ProjectReference Include="..\WingKitty.Core\WingKitty.Core.csproj"/>
+  </ItemGroup>
+</Project>

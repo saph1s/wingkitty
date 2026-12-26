@@ -1,0 +1,31 @@
+{
+  "app": {
+    "name": "WingKitty",
+    "tagline": "Enterprise Self-Hosted WinGet Server"
+  },
+  "nav": {
+    "dashboard": "Dashboard",
+    "feeds": "Feeds",
+    "catalog": "Packages",
+    "publish": "Publish",
+    "approvals": "Approvals",
+    "mirror": "Upstream Mirror",
+    "profiles": "Profiles",
+    "settings": "Settings"
+  },
+  "dashboard": {
+    "title": "Overview",
+    "subtitle": "System posture, cryptography status, and repository telemetry.",
+    "storageProvider": "Storage Backend",
+    "deliveryMode": "Delivery Mode",
+    "signingAlgorithm": "Signing Algorithm",
+    "pqcReady": "Post-Quantum Ready",
+    "pqcFallback": "Classical Fallback",
+    "airGap": "Air-Gap Mode",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "downloadsChartTitle": "Package Downloads (Last 14 Days)",
+    "downloadsChartSubtitle": "Powered by Unovis — live telemetry will populate once feeds serve installs.",
+    "apiUnavailable": "Backend API is currently unreachable. Start WingKitty.Api to view live runtime metadata."
+  }
+}

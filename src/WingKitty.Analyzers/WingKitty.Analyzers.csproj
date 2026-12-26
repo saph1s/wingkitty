@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>WingKitty.Analyzers</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="PeNet"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WingKitty.Protocol\WingKitty.Protocol.csproj"/>
+  </ItemGroup>
+</Project>

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>WingKitty.Cli</RootNamespace>
+    <AssemblyName>wingkitty</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WingKitty.Protocol\WingKitty.Protocol.csproj"/>
+    <ProjectReference Include="..\WingKitty.Analyzers\WingKitty.Analyzers.csproj"/>
+  </ItemGroup>
+</Project>

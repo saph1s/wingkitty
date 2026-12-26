@@ -1,0 +1,10 @@
+semi: true # semicolons at statement ends
+singleQuote: false # double quotes
+tabWidth: 2 # 2-space indentation
+printWidth: 80 # wrap at 80 columns
+useTabs: false # use spaces, not tabs
+trailingComma: all # trailing comma on the last multiline item
+endOfLine: lf # LF line endings (guards against CRLF on Windows)
+bracketSpacing: true # spaces between brackets in object literals
+arrowParens: always # parens around a single arrow param
+htmlWhitespaceSensitivity: ignore # don't split `>`/`</tag` onto their own lines when wrapping inline elements
