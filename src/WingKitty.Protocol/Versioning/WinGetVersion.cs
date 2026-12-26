@@ -12,6 +12,7 @@ public sealed class WinGetVersion : IComparable<WinGetVersion>, IEquatable<WinGe
 {
     private const string UnknownVersion = "unknown";
     private const string LatestVersion = "latest";
+    private const int MaxNormalizedSortKeyLength = 256;
 
     private readonly VersionPart[] _parts;
 
@@ -95,7 +96,10 @@ public sealed class WinGetVersion : IComparable<WinGetVersion>, IEquatable<WinGe
             }
         }
 
-        return sb.ToString();
+        var key = sb.ToString();
+        return key.Length <= MaxNormalizedSortKeyLength
+            ? key
+            : key[..MaxNormalizedSortKeyLength];
     }
 
     public int CompareTo(WinGetVersion? other)
