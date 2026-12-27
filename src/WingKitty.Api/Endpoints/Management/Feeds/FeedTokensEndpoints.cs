@@ -72,20 +72,16 @@ public sealed class FeedTokensEndpoints : IEndpointModule
         return Results.Created($"/api/v1/feeds/{feed.Slug}/tokens/{issued.Token.Id}", issued);
     }
 
-    internal readonly record struct FeedTokenServices(
-        IRbacService Rbac,
-        FeedService FeedService,
-        FeedTokenService TokenService);
-
     private static async Task<IResult> RotateTokenAsync(
         string feedSlug,
         Guid tokenId,
         RotateFeedTokenRequest request,
         HttpContext httpContext,
-        [AsParameters] FeedTokenServices services,
+        FeedTokenService tokenService,
         CancellationToken ct)
     {
-        var (rbac, feedService, tokenService) = services;
+        var rbac = httpContext.RequestServices.GetRequiredService<IRbacService>();
+        var feedService = httpContext.RequestServices.GetRequiredService<FeedService>();
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);

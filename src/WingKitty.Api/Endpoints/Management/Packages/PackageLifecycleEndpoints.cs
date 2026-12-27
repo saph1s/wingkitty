@@ -31,21 +31,17 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
             .Produces<ApiErrorResponse>(StatusCodes.Status403Forbidden);
     }
 
-    internal readonly record struct PackageLifecycleServices(
-        IRbacService Rbac,
-        FeedService FeedService,
-        PackageLifecycleService LifecycleService);
-
     private static async Task<IResult> ChangeVersionStatusAsync(
         string feedSlug,
         string packageIdentifier,
         string version,
         ChangeVersionStatusRequest request,
         HttpContext httpContext,
-        [AsParameters] PackageLifecycleServices services,
         CancellationToken ct)
     {
-        var (rbac, feedService, lifecycleService) = services;
+        var rbac = httpContext.RequestServices.GetRequiredService<IRbacService>();
+        var feedService = httpContext.RequestServices.GetRequiredService<FeedService>();
+        var lifecycleService = httpContext.RequestServices.GetRequiredService<PackageLifecycleService>();
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
@@ -98,10 +94,11 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
         string packageIdentifier,
         string version,
         HttpContext httpContext,
-        [AsParameters] PackageLifecycleServices services,
+        PackageLifecycleService lifecycleService,
         CancellationToken ct)
     {
-        var (rbac, feedService, lifecycleService) = services;
+        var rbac = httpContext.RequestServices.GetRequiredService<IRbacService>();
+        var feedService = httpContext.RequestServices.GetRequiredService<FeedService>();
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);

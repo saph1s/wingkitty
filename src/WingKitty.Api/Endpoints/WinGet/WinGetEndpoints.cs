@@ -22,6 +22,7 @@ public sealed class WinGetEndpoints : IEndpointModule
     private static void MapSourceGroup(RouteGroupBuilder group)
     {
         group.AllowAnonymous()
+            .DisableValidation()
             .ExcludeFromDescription();
 
         group.MapGet("/information", GetInformationAsync);

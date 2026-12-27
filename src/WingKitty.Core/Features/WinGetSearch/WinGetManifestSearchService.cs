@@ -71,6 +71,7 @@ public sealed class WinGetManifestSearchService(AppDbContext db)
         }
 
         var candidates = await query
+            .AsSplitQuery()
             .Select(p => new SearchCandidatePackage(
                 p.FeedId,
                 p.PackageIdentifier,

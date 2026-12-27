@@ -41,21 +41,17 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             .Produces<ApiErrorResponse>(StatusCodes.Status404NotFound);
     }
 
-    internal readonly record struct PackageCatalogServices(
-        IRbacService Rbac,
-        FeedService FeedService,
-        PackageQueryService QueryService);
-
     private static async Task<IResult> ListPackagesAsync(
         string feedSlug,
         string? q,
         int? page,
         int? pageSize,
         HttpContext httpContext,
-        [AsParameters] PackageCatalogServices services,
         CancellationToken ct)
     {
-        var (rbac, feedService, queryService) = services;
+        var rbac = httpContext.RequestServices.GetRequiredService<IRbacService>();
+        var feedService = httpContext.RequestServices.GetRequiredService<FeedService>();
+        var queryService = httpContext.RequestServices.GetRequiredService<PackageQueryService>();
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
@@ -104,10 +100,11 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
         string packageIdentifier,
         string version,
         HttpContext httpContext,
-        [AsParameters] PackageCatalogServices services,
+        PackageQueryService queryService,
         CancellationToken ct)
     {
-        var (rbac, feedService, queryService) = services;
+        var rbac = httpContext.RequestServices.GetRequiredService<IRbacService>();
+        var feedService = httpContext.RequestServices.GetRequiredService<FeedService>();
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);

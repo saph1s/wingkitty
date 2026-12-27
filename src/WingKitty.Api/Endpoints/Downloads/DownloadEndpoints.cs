@@ -8,29 +8,26 @@ using WingKitty.Core.Storage;
 
 namespace WingKitty.Api.Endpoints.Downloads;
 
-public sealed class DownloadEndpoints : IEndpointModule
+public sealed class DownloadEndpoints(
+    IBlobStore blobStore,
+    IOptions<WingKittyOptions> options) : IEndpointModule
 {
     public void MapEndpoints(IEndpointRouteBuilder app)
     {
         app.MapMethods("/dl/{token}/{filename}", [HttpMethods.Get, HttpMethods.Head], DownloadBlobAsync)
             .AllowAnonymous()
+            .DisableValidation()
             .ExcludeFromDescription();
     }
 
-    internal readonly record struct DownloadServices(
-        IDownloadUrlGenerator UrlGenerator,
-        AppDbContext Db,
-        IBlobStore BlobStore,
-        DownloadStatsService StatsService,
-        IOptions<WingKittyOptions> Options);
-
-    private static async Task<IResult> DownloadBlobAsync(
+    private async Task<IResult> DownloadBlobAsync(
         string token,
         HttpContext httpContext,
-        [AsParameters] DownloadServices services,
+        IDownloadUrlGenerator urlGenerator,
+        AppDbContext db,
+        DownloadStatsService statsService,
         CancellationToken cancellationToken)
     {
-        var (urlGenerator, db, blobStore, statsService, options) = services;
         if (!urlGenerator.TryUnprotectDownloadToken(token, out var payload) || payload is null)
             return Results.StatusCode(StatusCodes.Status403Forbidden);
 

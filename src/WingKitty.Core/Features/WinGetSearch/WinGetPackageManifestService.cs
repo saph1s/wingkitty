@@ -153,6 +153,7 @@ public sealed class WinGetPackageManifestService(
         var targetFeedIds = targetFeeds.Select(t => t.Id).ToArray();
         var packages = await db.Packages
             .AsNoTracking()
+            .AsSplitQuery()
             .Where(p => targetFeedIds.Contains(p.FeedId) && p.PackageIdentifier == packageIdentifier)
             .Select(p => new
             {
