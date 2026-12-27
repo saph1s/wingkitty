@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type {TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
+import type { TableColumn } from "@nuxt/ui";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
 
 type UserDto = components["schemas"]["UserDto"];
 
@@ -10,14 +10,14 @@ const props = withDefaults(
     users: UserDto[];
     canManage?: boolean;
   }>(),
-  {canManage: true},
+  { canManage: true },
 );
 
 const emit = defineEmits<{
   changed: [];
 }>();
 
-const {t} = useI18n();
+const { t } = useI18n();
 const toast = useToast();
 
 const userModalOpen = ref(false);
@@ -33,14 +33,14 @@ const userForm = reactive({
 });
 
 const columns = computed<TableColumn<UserDto>[]>(() => [
-  {accessorKey: "username", header: t("rbac.colUser")},
-  {accessorKey: "identitySource", header: t("rbac.colSource")},
-  {accessorKey: "groups", header: t("rbac.colGroups")},
-  {accessorKey: "isActive", header: t("common.status")},
+  { accessorKey: "username", header: t("rbac.colUser") },
+  { accessorKey: "identitySource", header: t("rbac.colSource") },
+  { accessorKey: "groups", header: t("rbac.colGroups") },
+  { accessorKey: "isActive", header: t("common.status") },
   {
     id: "actions",
     header: "",
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
 ]);
 
@@ -53,13 +53,13 @@ function openCreateUser() {
   userModalOpen.value = true;
 }
 
-defineExpose({openCreate: openCreateUser});
+defineExpose({ openCreate: openCreateUser });
 
 async function createUser() {
   saving.value = true;
   modalError.value = null;
   try {
-    const {error} = await apiClient.POST("/api/v1/rbac/users", {
+    const { error } = await apiClient.POST("/api/v1/rbac/users", {
       body: {
         username: userForm.username.trim(),
         password: userForm.password,
@@ -86,8 +86,8 @@ async function createUser() {
 async function toggleUserActive(user: UserDto) {
   togglingUserId.value = user.id;
   try {
-    const {error} = await apiClient.PATCH("/api/v1/rbac/users/{userId}", {
-      params: {path: {userId: user.id}},
+    const { error } = await apiClient.PATCH("/api/v1/rbac/users/{userId}", {
+      params: { path: { userId: user.id } },
       body: {
         isActive: !user.isActive,
         email: null,
@@ -223,10 +223,10 @@ async function toggleUserActive(user: UserDto) {
             />
           </UFormField>
           <UFormField :label="t('auth.displayName')">
-            <UInput v-model="userForm.displayName" class="w-full"/>
+            <UInput v-model="userForm.displayName" class="w-full" />
           </UFormField>
           <UFormField :label="t('auth.email')">
-            <UInput v-model="userForm.email" type="email" class="w-full"/>
+            <UInput v-model="userForm.email" type="email" class="w-full" />
           </UFormField>
         </form>
       </template>

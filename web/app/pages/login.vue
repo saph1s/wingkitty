@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import {useAuthStore} from "~/stores/auth";
+import { useAuthStore } from "~/stores/auth";
 
 definePageMeta({
   layout: "auth",
 });
 
-const {t} = useI18n();
+const { t } = useI18n();
 const auth = useAuthStore();
 const router = useRouter();
 
@@ -38,11 +38,11 @@ async function handleSubmit() {
   try {
     const res = auth.setupRequired
       ? await auth.setupInitialAdmin({
-        username: username.value.trim(),
-        password: password.value,
-        email: email.value.trim() || null,
-        displayName: displayName.value.trim() || null,
-      })
+          username: username.value.trim(),
+          password: password.value,
+          email: email.value.trim() || null,
+          displayName: displayName.value.trim() || null,
+        })
       : await auth.loginLocal(username.value.trim(), password.value);
 
     if (!res.ok) {
@@ -65,21 +65,21 @@ function startOidc() {
   <div class="w-full max-w-sm space-y-6">
     <template v-if="initializing">
       <div class="space-y-2">
-        <USkeleton class="h-7 w-40"/>
-        <USkeleton class="h-4 w-64"/>
+        <USkeleton class="h-7 w-40" />
+        <USkeleton class="h-4 w-64" />
       </div>
 
       <UCard>
         <div class="space-y-4">
           <div class="space-y-2">
-            <USkeleton class="h-3.5 w-20"/>
-            <USkeleton class="h-9 w-full"/>
+            <USkeleton class="h-3.5 w-20" />
+            <USkeleton class="h-9 w-full" />
           </div>
           <div class="space-y-2">
-            <USkeleton class="h-3.5 w-20"/>
-            <USkeleton class="h-9 w-full"/>
+            <USkeleton class="h-3.5 w-20" />
+            <USkeleton class="h-9 w-full" />
           </div>
-          <USkeleton class="h-9 w-full"/>
+          <USkeleton class="h-9 w-full" />
         </div>
       </UCard>
     </template>
@@ -117,7 +117,7 @@ function startOidc() {
             >
               {{ t("auth.signInOidc") }}
             </UButton>
-            <USeparator :label="t('auth.orDivider')"/>
+            <USeparator :label="t('auth.orDivider')" />
           </template>
 
           <form class="space-y-4" @submit.prevent="handleSubmit">
@@ -145,11 +145,11 @@ function startOidc() {
 
             <template v-if="auth.setupRequired">
               <UFormField :label="t('auth.displayName')">
-                <UInput v-model="displayName" class="w-full"/>
+                <UInput v-model="displayName" class="w-full" />
               </UFormField>
 
               <UFormField :label="t('auth.email')">
-                <UInput v-model="email" type="email" class="w-full"/>
+                <UInput v-model="email" type="email" class="w-full" />
               </UFormField>
             </template>
 

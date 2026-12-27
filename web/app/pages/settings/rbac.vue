@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
-import {useAuthStore} from "~/stores/auth";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
+import { useAuthStore } from "~/stores/auth";
 
 type PermissionItem = components["schemas"]["PermissionCatalogItem"];
 type RoleDto = components["schemas"]["RoleDto"];
@@ -10,7 +10,7 @@ type UserDto = components["schemas"]["UserDto"];
 type RoleBindingDto = components["schemas"]["RoleBindingDto"];
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
 
-const {t} = useI18n();
+const { t } = useI18n();
 const auth = useAuthStore();
 
 useHead(() => ({
@@ -48,9 +48,9 @@ const canManageUsers = computed(() =>
 
 const tabs = computed(() => {
   const items = [
-    {label: t("rbac.tabRoles"), value: "roles", icon: "i-lucide-shield"},
-    {label: t("rbac.tabGroups"), value: "groups", icon: "i-lucide-users"},
-    {label: t("rbac.tabUsers"), value: "users", icon: "i-lucide-user"},
+    { label: t("rbac.tabRoles"), value: "roles", icon: "i-lucide-shield" },
+    { label: t("rbac.tabGroups"), value: "groups", icon: "i-lucide-users" },
+    { label: t("rbac.tabUsers"), value: "users", icon: "i-lucide-user" },
   ];
   if (canManageRoles.value) {
     items.push({
@@ -107,7 +107,7 @@ async function loadAll() {
         apiClient.GET("/api/v1/rbac/users"),
         canManageRoles.value
           ? apiClient.GET("/api/v1/rbac/bindings")
-          : Promise.resolve({data: [], error: undefined}),
+          : Promise.resolve({ data: [], error: undefined }),
         apiClient.GET("/api/v1/feeds"),
       ]);
 
@@ -134,7 +134,7 @@ async function loadAll() {
       <template #header>
         <UDashboardNavbar :title="t('rbac.title')">
           <template #leading>
-            <UDashboardSidebarCollapse/>
+            <UDashboardSidebarCollapse />
           </template>
 
           <template #right>
@@ -188,7 +188,7 @@ async function loadAll() {
           />
 
           <UCard v-if="loading && !initialLoaded" :ui="{ body: 'p-0' }">
-            <TableSkeleton :rows="5" :columns="4"/>
+            <TableSkeleton :rows="5" :columns="4" />
           </UCard>
 
           <Transition v-else name="wk-tab" mode="out-in">

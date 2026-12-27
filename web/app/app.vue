@@ -8,9 +8,9 @@ useHead(() => ({
 
 <template>
   <UApp :toaster="{ position: 'bottom-right' }">
-    <NuxtLoadingIndicator color="var(--ui-primary)" :height="2"/>
+    <NuxtLoadingIndicator color="var(--ui-primary)" :height="2" />
     <NuxtLayout>
-      <NuxtPage/>
+      <NuxtPage />
     </NuxtLayout>
   </UApp>
 </template>

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type {DropdownMenuItem} from "@nuxt/ui";
-import {useAuthStore} from "~/stores/auth";
+import type { DropdownMenuItem } from "@nuxt/ui";
+import { useAuthStore } from "~/stores/auth";
 
 const props = defineProps<{
   collapsed?: boolean;
 }>();
 
-const {t, locale, setLocale} = useI18n();
+const { t, locale, setLocale } = useI18n();
 const colorMode = useColorMode();
 const auth = useAuthStore();
 const router = useRouter();

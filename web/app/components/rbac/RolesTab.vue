@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type {TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError, formatNumber} from "~/api/client";
-import type {components} from "~/api/schema";
+import type { TableColumn } from "@nuxt/ui";
+import { apiClient, formatApiError, formatNumber } from "~/api/client";
+import type { components } from "~/api/schema";
 
 type PermissionItem = components["schemas"]["PermissionCatalogItem"];
 type RoleDto = components["schemas"]["RoleDto"];
@@ -12,14 +12,14 @@ const props = withDefaults(
     permissionsCatalog: PermissionItem[];
     canManage?: boolean;
   }>(),
-  {canManage: true},
+  { canManage: true },
 );
 
 const emit = defineEmits<{
   changed: [];
 }>();
 
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 const toast = useToast();
 
 const roleModalOpen = ref(false);
@@ -44,21 +44,21 @@ const feedPermissions = computed(() =>
 );
 
 const columns = computed<TableColumn<RoleDto>[]>(() => [
-  {accessorKey: "name", header: t("rbac.colRole")},
+  { accessorKey: "name", header: t("rbac.colRole") },
   {
     accessorKey: "permissions",
     header: t("rbac.effectivePermissions"),
-    meta: {class: {td: "whitespace-normal"}},
+    meta: { class: { td: "whitespace-normal" } },
   },
   {
     id: "count",
     header: "#",
-    meta: {class: {th: "text-right w-16", td: "text-right w-16"}},
+    meta: { class: { th: "text-right w-16", td: "text-right w-16" } },
   },
   {
     id: "actions",
     header: "",
-    meta: {class: {th: "text-right w-32", td: "text-right w-32"}},
+    meta: { class: { th: "text-right w-32", td: "text-right w-32" } },
   },
 ]);
 
@@ -73,7 +73,7 @@ function openCreateRole(cloneFrom?: RoleDto) {
   roleModalOpen.value = true;
 }
 
-defineExpose({openCreate: () => openCreateRole()});
+defineExpose({ openCreate: () => openCreateRole() });
 
 function openEditRole(role: RoleDto) {
   editingRoleId.value = role.id;
@@ -106,10 +106,10 @@ async function saveRole() {
 
     const res = editingRoleId.value
       ? await apiClient.PUT("/api/v1/rbac/roles/{roleId}", {
-        params: {path: {roleId: editingRoleId.value}},
-        body,
-      })
-      : await apiClient.POST("/api/v1/rbac/roles", {body});
+          params: { path: { roleId: editingRoleId.value } },
+          body,
+        })
+      : await apiClient.POST("/api/v1/rbac/roles", { body });
 
     if (res.error) {
       modalError.value = formatApiError(res.error);
@@ -132,8 +132,8 @@ async function confirmDeleteRole() {
   if (!deleteTarget.value) return;
   deleting.value = true;
   try {
-    const {error} = await apiClient.DELETE("/api/v1/rbac/roles/{roleId}", {
-      params: {path: {roleId: deleteTarget.value.id}},
+    const { error } = await apiClient.DELETE("/api/v1/rbac/roles/{roleId}", {
+      params: { path: { roleId: deleteTarget.value.id } },
     });
     if (error) {
       toast.add({
@@ -281,10 +281,10 @@ async function confirmDeleteRole() {
 
           <div class="grid gap-4 sm:grid-cols-2">
             <UFormField :label="t('common.name')" required>
-              <UInput v-model="roleForm.name" required class="w-full"/>
+              <UInput v-model="roleForm.name" required class="w-full" />
             </UFormField>
             <UFormField :label="t('common.description')">
-              <UInput v-model="roleForm.description" class="w-full"/>
+              <UInput v-model="roleForm.description" class="w-full" />
             </UFormField>
           </div>
 

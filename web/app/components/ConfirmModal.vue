@@ -16,13 +16,13 @@ const props = withDefaults(
   },
 );
 
-const open = defineModel<boolean>("open", {default: false});
+const open = defineModel<boolean>("open", { default: false });
 
 const emit = defineEmits<{
   confirm: [];
 }>();
 
-const {t} = useI18n();
+const { t } = useI18n();
 </script>
 
 <template>

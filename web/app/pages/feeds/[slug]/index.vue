@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import type {BreadcrumbItem, TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError, formatDateTime, formatNumber, formatShortDate,} from "~/api/client";
-import type {components} from "~/api/schema";
-import {useAuthStore} from "~/stores/auth";
+import type { BreadcrumbItem, TableColumn } from "@nuxt/ui";
+import {
+  apiClient,
+  formatApiError,
+  formatDateTime,
+  formatNumber,
+  formatShortDate,
+} from "~/api/client";
+import type { components } from "~/api/schema";
+import { useAuthStore } from "~/stores/auth";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
 type PackageListItem = components["schemas"]["PackageListItemDto"];
@@ -12,7 +18,7 @@ type DeliveryMode = components["schemas"]["DeliveryMode"];
 
 const route = useRoute();
 const router = useRouter();
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 const auth = useAuthStore();
 const toast = useToast();
 
@@ -86,8 +92,8 @@ useHead(() => ({
 }));
 
 const breadcrumbs = computed<BreadcrumbItem[]>(() => [
-  {label: t("feeds.title"), to: "/feeds"},
-  {label: feed.value?.displayName ?? feedSlug.value},
+  { label: t("feeds.title"), to: "/feeds" },
+  { label: feed.value?.displayName ?? feedSlug.value },
 ]);
 
 const canManageTokens = computed(() =>
@@ -128,35 +134,35 @@ const tabs = computed(() => {
 });
 
 const packageColumns = computed<TableColumn<PackageListItem>[]>(() => [
-  {accessorKey: "defaultName", header: t("feeds.colPackage")},
-  {accessorKey: "latestVersion", header: t("feeds.colVersion")},
-  {accessorKey: "latestStatus", header: t("feeds.colStatus")},
+  { accessorKey: "defaultName", header: t("feeds.colPackage") },
+  { accessorKey: "latestVersion", header: t("feeds.colVersion") },
+  { accessorKey: "latestStatus", header: t("feeds.colStatus") },
   {
     accessorKey: "versionCount",
     header: t("feeds.colVersions"),
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
   {
     accessorKey: "totalDownloads",
     header: t("feeds.colDownloads"),
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
   {
     accessorKey: "updatedAt",
     header: t("feeds.colUpdated"),
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
 ]);
 
 const tokenColumns = computed<TableColumn<FeedToken>[]>(() => [
-  {accessorKey: "name", header: t("feeds.tokenName")},
-  {accessorKey: "isExpired", header: t("common.status")},
-  {accessorKey: "graceUntil", header: t("feeds.tokenGraceUntil")},
-  {accessorKey: "lastUsedAt", header: t("feeds.tokenLastUsed")},
+  { accessorKey: "name", header: t("feeds.tokenName") },
+  { accessorKey: "isExpired", header: t("common.status") },
+  { accessorKey: "graceUntil", header: t("feeds.tokenGraceUntil") },
+  { accessorKey: "lastUsedAt", header: t("feeds.tokenLastUsed") },
   {
     id: "actions",
     header: "",
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
 ]);
 
@@ -193,8 +199,8 @@ async function loadFeedPermissions(feedId: string) {
     return;
   }
   try {
-    const {data} = await apiClient.GET("/api/v1/rbac/effective-permissions", {
-      params: {query: {userId, feedId}},
+    const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
+      params: { query: { userId, feedId } },
     });
     feedPermissions.value = data?.effectivePermissions ?? [];
   } catch {
@@ -233,8 +239,8 @@ async function loadFeed() {
   loadingFeed.value = true;
   errorMsg.value = null;
   try {
-    const {data, error} = await apiClient.GET("/api/v1/feeds/{feedSlug}", {
-      params: {path: {feedSlug: feedSlug.value}},
+    const { data, error } = await apiClient.GET("/api/v1/feeds/{feedSlug}", {
+      params: { path: { feedSlug: feedSlug.value } },
     });
     if (error || !data) {
       errorMsg.value = formatApiError(error, t("feeds.loadFailed"));
@@ -258,11 +264,11 @@ async function loadFeed() {
 async function loadPackages() {
   loadingPackages.value = true;
   try {
-    const {data, error} = await apiClient.GET(
+    const { data, error } = await apiClient.GET(
       "/api/v1/feeds/{feedSlug}/packages",
       {
         params: {
-          path: {feedSlug: feedSlug.value},
+          path: { feedSlug: feedSlug.value },
           query: {
             q: searchQuery.value.trim() || undefined,
             page: page.value,
@@ -305,10 +311,10 @@ async function loadTokens() {
   loadingTokens.value = true;
   tokensError.value = null;
   try {
-    const {data, error} = await apiClient.GET(
+    const { data, error } = await apiClient.GET(
       "/api/v1/feeds/{feedSlug}/tokens",
       {
-        params: {path: {feedSlug: feedSlug.value}},
+        params: { path: { feedSlug: feedSlug.value } },
       },
     );
     if (error) {
@@ -332,11 +338,11 @@ async function handleIssueToken() {
   issuingToken.value = true;
   issueTokenError.value = null;
   try {
-    const {data, error} = await apiClient.POST(
+    const { data, error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/tokens",
       {
-        params: {path: {feedSlug: feedSlug.value}},
-        body: {name: newTokenName.value.trim()},
+        params: { path: { feedSlug: feedSlug.value } },
+        body: { name: newTokenName.value.trim() },
       },
     );
     if (error || !data) {
@@ -368,13 +374,13 @@ async function handleRotateToken() {
   rotating.value = true;
   rotateError.value = null;
   try {
-    const {data, error} = await apiClient.POST(
+    const { data, error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/tokens/{tokenId}/rotate",
       {
         params: {
-          path: {feedSlug: feedSlug.value, tokenId: rotateTarget.value.id},
+          path: { feedSlug: feedSlug.value, tokenId: rotateTarget.value.id },
         },
-        body: {graceHours: rotateGraceHours.value},
+        body: { graceHours: rotateGraceHours.value },
       },
     );
     if (error || !data) {
@@ -398,11 +404,11 @@ async function confirmRevokeToken() {
   if (!revokeTarget.value) return;
   revoking.value = true;
   try {
-    const {error} = await apiClient.DELETE(
+    const { error } = await apiClient.DELETE(
       "/api/v1/feeds/{feedSlug}/tokens/{tokenId}",
       {
         params: {
-          path: {feedSlug: feedSlug.value, tokenId: revokeTarget.value.id},
+          path: { feedSlug: feedSlug.value, tokenId: revokeTarget.value.id },
         },
       },
     );
@@ -431,8 +437,8 @@ async function handleSaveSettings() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const {data, error} = await apiClient.PUT("/api/v1/feeds/{feedSlug}", {
-      params: {path: {feedSlug: feedSlug.value}},
+    const { data, error } = await apiClient.PUT("/api/v1/feeds/{feedSlug}", {
+      params: { path: { feedSlug: feedSlug.value } },
       body: {
         displayName: settingsForm.displayName.trim(),
         description: settingsForm.description.trim() || null,
@@ -463,8 +469,8 @@ async function handleSaveSettings() {
 async function confirmDeleteFeed() {
   deletingFeed.value = true;
   try {
-    const {error} = await apiClient.DELETE("/api/v1/feeds/{feedSlug}", {
-      params: {path: {feedSlug: feedSlug.value}},
+    const { error } = await apiClient.DELETE("/api/v1/feeds/{feedSlug}", {
+      params: { path: { feedSlug: feedSlug.value } },
     });
     if (error) {
       errorMsg.value = formatApiError(error);
@@ -506,8 +512,8 @@ async function copyRawToken() {
       <template #header>
         <UDashboardNavbar>
           <template #leading>
-            <UDashboardSidebarCollapse/>
-            <UBreadcrumb :items="breadcrumbs"/>
+            <UDashboardSidebarCollapse />
+            <UBreadcrumb :items="breadcrumbs" />
           </template>
 
           <template #right>
@@ -880,26 +886,26 @@ async function copyRawToken() {
               <UCard :title="t('feeds.settingsTab')">
                 <div v-if="loadingFeed" class="space-y-4" aria-busy="true">
                   <div class="space-y-2">
-                    <USkeleton class="h-3.5 w-28"/>
-                    <USkeleton class="h-9 w-full"/>
+                    <USkeleton class="h-3.5 w-28" />
+                    <USkeleton class="h-9 w-full" />
                   </div>
                   <div class="space-y-2">
-                    <USkeleton class="h-3.5 w-24"/>
-                    <USkeleton class="h-16 w-full"/>
+                    <USkeleton class="h-3.5 w-24" />
+                    <USkeleton class="h-16 w-full" />
                   </div>
                   <div class="grid gap-4 sm:grid-cols-2">
                     <div class="space-y-2">
-                      <USkeleton class="h-3.5 w-24"/>
-                      <USkeleton class="h-9 w-full"/>
+                      <USkeleton class="h-3.5 w-24" />
+                      <USkeleton class="h-9 w-full" />
                     </div>
                     <div class="space-y-2">
-                      <USkeleton class="h-3.5 w-24"/>
-                      <USkeleton class="h-9 w-full"/>
+                      <USkeleton class="h-3.5 w-24" />
+                      <USkeleton class="h-9 w-full" />
                     </div>
                   </div>
-                  <USkeleton class="h-24 w-full rounded-lg"/>
+                  <USkeleton class="h-24 w-full rounded-lg" />
                   <div class="flex justify-end pt-2">
-                    <USkeleton class="h-9 w-24"/>
+                    <USkeleton class="h-9 w-24" />
                   </div>
                 </div>
                 <form

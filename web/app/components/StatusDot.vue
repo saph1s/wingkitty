@@ -33,7 +33,7 @@ const toneClass = computed(() => {
     class="inline-flex items-center gap-1.5 text-xs font-medium"
     :class="[toneClass, mono ? 'font-mono' : '']"
   >
-    <span class="size-1.5 shrink-0 rounded-full bg-current"/>
+    <span class="size-1.5 shrink-0 rounded-full bg-current" />
     <span class="truncate">
       <slot>{{ label }}</slot>
     </span>

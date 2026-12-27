@@ -33,20 +33,20 @@ function pick(list: string[], idx: number): string {
       class="flex items-center gap-4 border-b border-default px-4 py-3"
     >
       <div class="min-w-0 flex-1 overflow-hidden">
-        <USkeleton class="h-3 w-24 max-w-full"/>
+        <USkeleton class="h-3 w-24 max-w-full" />
       </div>
       <div
         v-for="col in middleCount"
         :key="`h-${col}`"
         class="hidden w-24 shrink-0 overflow-hidden sm:block"
       >
-        <USkeleton class="h-3 w-14 max-w-full"/>
+        <USkeleton class="h-3 w-14 max-w-full" />
       </div>
       <div
         v-if="columns > 1"
         class="flex w-20 shrink-0 justify-end overflow-hidden"
       >
-        <USkeleton class="h-3 w-12 max-w-full"/>
+        <USkeleton class="h-3 w-12 max-w-full" />
       </div>
     </div>
 

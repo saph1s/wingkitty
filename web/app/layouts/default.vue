@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import type {CommandPaletteGroup, CommandPaletteItem, NavigationMenuItem,} from "@nuxt/ui";
-import {apiClient} from "~/api/client";
-import type {components} from "~/api/schema";
-import {useAuthStore} from "~/stores/auth";
+import type {
+  CommandPaletteGroup,
+  CommandPaletteItem,
+  NavigationMenuItem,
+} from "@nuxt/ui";
+import { apiClient } from "~/api/client";
+import type { components } from "~/api/schema";
+import { useAuthStore } from "~/stores/auth";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
 
-const {t, locale, setLocale} = useI18n();
+const { t, locale, setLocale } = useI18n();
 const auth = useAuthStore();
 
 const sidebarFeeds = ref<FeedSummary[]>([]);
 
 async function loadQuickFeeds() {
   try {
-    const {data} = await apiClient.GET("/api/v1/feeds");
+    const { data } = await apiClient.GET("/api/v1/feeds");
     if (data) sidebarFeeds.value = data;
   } catch {
     // Non-blocking: sidebar command palette degrades gracefully when API is offline
@@ -179,7 +183,7 @@ function toggleLocale() {
           class="flex min-w-0 items-center gap-2 text-highlighted"
           :class="collapsed ? 'mx-auto' : 'w-full'"
         >
-          <UIcon name="i-lucide-cat" class="size-5 shrink-0 text-primary"/>
+          <UIcon name="i-lucide-cat" class="size-5 shrink-0 text-primary" />
           <span v-if="!collapsed" class="truncate text-base font-semibold">
             {{ t("app.name") }}
           </span>
@@ -220,7 +224,7 @@ function toggleLocale() {
               {{ locale.toUpperCase() }}
             </span>
           </UButton>
-          <UColorModeButton size="xs"/>
+          <UColorModeButton size="xs" />
         </div>
       </template>
 
@@ -230,14 +234,14 @@ function toggleLocale() {
           class="flex items-center gap-2.5 px-2 py-2"
           :class="collapsed ? 'justify-center' : 'w-full'"
         >
-          <USkeleton class="size-7 shrink-0 rounded-full"/>
+          <USkeleton class="size-7 shrink-0 rounded-full" />
           <div v-if="!collapsed" class="min-w-0 flex-1 space-y-1.5">
-            <USkeleton class="h-3.5 w-24"/>
-            <USkeleton class="h-3 w-32"/>
+            <USkeleton class="h-3.5 w-24" />
+            <USkeleton class="h-3 w-32" />
           </div>
         </div>
 
-        <UserMenu v-else-if="auth.isAuthenticated" :collapsed="collapsed"/>
+        <UserMenu v-else-if="auth.isAuthenticated" :collapsed="collapsed" />
 
         <UButton
           v-else
@@ -258,6 +262,6 @@ function toggleLocale() {
       :placeholder="t('common.search')"
     />
 
-    <slot/>
+    <slot />
   </UDashboardGroup>
 </template>

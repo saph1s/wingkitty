@@ -18,7 +18,7 @@ export default defineNuxtConfig({
       title: "WingKitty",
       titleTemplate: "%s · WingKitty",
       meta: [
-        {name: "viewport", content: "width=device-width, initial-scale=1"},
+        { name: "viewport", content: "width=device-width, initial-scale=1" },
       ],
     },
   },
@@ -92,8 +92,8 @@ export default defineNuxtConfig({
     strategy: "no_prefix",
     langDir: "locales",
     locales: [
-      {code: "en", language: "en-US", name: "English", file: "en.json"},
-      {code: "ru", language: "ru-RU", name: "Русский", file: "ru.json"},
+      { code: "en", language: "en-US", name: "English", file: "en.json" },
+      { code: "ru", language: "ru-RU", name: "Русский", file: "ru.json" },
     ],
   },
 });

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const {t, locale, setLocale} = useI18n();
+const { t, locale, setLocale } = useI18n();
 
 function toggleLocale() {
   setLocale(locale.value === "en" ? "ru" : "en");
@@ -12,7 +12,7 @@ function toggleLocale() {
       class="flex h-14 items-center justify-between border-b border-default px-6"
     >
       <NuxtLink to="/" class="flex items-center gap-2 text-highlighted">
-        <UIcon name="i-lucide-cat" class="size-5 shrink-0 text-primary"/>
+        <UIcon name="i-lucide-cat" class="size-5 shrink-0 text-primary" />
         <span class="text-base font-semibold">{{ t("app.name") }}</span>
       </NuxtLink>
 
@@ -26,12 +26,12 @@ function toggleLocale() {
         >
           {{ locale.toUpperCase() }}
         </UButton>
-        <UColorModeButton size="sm"/>
+        <UColorModeButton size="sm" />
       </div>
     </header>
 
     <main class="flex flex-1 items-center justify-center px-4 py-12">
-      <slot/>
+      <slot />
     </main>
   </div>
 </template>

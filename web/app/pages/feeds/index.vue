@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import {apiClient, formatApiError, formatNumber} from "~/api/client";
-import type {components} from "~/api/schema";
-import {useAuthStore} from "~/stores/auth";
+import { apiClient, formatApiError, formatNumber } from "~/api/client";
+import type { components } from "~/api/schema";
+import { useAuthStore } from "~/stores/auth";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
 type FeedType = components["schemas"]["FeedType"];
 type FeedAuthMode = components["schemas"]["FeedAuthMode"];
 type DeliveryMode = components["schemas"]["DeliveryMode"];
 
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 const auth = useAuthStore();
 const toast = useToast();
 
@@ -60,7 +60,7 @@ async function loadFeeds() {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const {data, error} = await apiClient.GET("/api/v1/feeds");
+    const { data, error } = await apiClient.GET("/api/v1/feeds");
     if (error) {
       errorMsg.value = formatApiError(error);
       return;
@@ -85,7 +85,7 @@ async function handleCreateFeed() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const {error} = await apiClient.POST("/api/v1/feeds", {
+    const { error } = await apiClient.POST("/api/v1/feeds", {
       body: {
         slug: form.slug.trim(),
         displayName: form.displayName.trim(),
@@ -129,11 +129,11 @@ async function handleCreateFeed() {
       <template #header>
         <UDashboardNavbar :title="t('feeds.title')">
           <template #leading>
-            <UDashboardSidebarCollapse/>
+            <UDashboardSidebarCollapse />
           </template>
 
           <template #trailing>
-            <USkeleton v-if="loading && feeds.length === 0" class="h-4 w-6"/>
+            <USkeleton v-if="loading && feeds.length === 0" class="h-4 w-6" />
             <span v-else class="font-mono text-xs text-muted tabular-nums">
               {{ formatNumber(feeds.length, locale) }}
             </span>
@@ -181,22 +181,22 @@ async function handleCreateFeed() {
                 <div class="space-y-3">
                   <div class="flex items-start justify-between gap-3">
                     <div class="space-y-1.5">
-                      <USkeleton class="h-4 w-36"/>
-                      <USkeleton class="h-3 w-28"/>
+                      <USkeleton class="h-4 w-36" />
+                      <USkeleton class="h-3 w-28" />
                     </div>
-                    <USkeleton class="h-5 w-14 rounded-md"/>
+                    <USkeleton class="h-5 w-14 rounded-md" />
                   </div>
                   <div class="space-y-1.5">
-                    <USkeleton class="h-3.5 w-full"/>
-                    <USkeleton class="h-3.5 w-3/4"/>
+                    <USkeleton class="h-3.5 w-full" />
+                    <USkeleton class="h-3.5 w-3/4" />
                   </div>
-                  <USkeleton class="h-3 w-44"/>
+                  <USkeleton class="h-3 w-44" />
                 </div>
                 <div
                   class="flex items-center justify-between border-t border-default pt-3"
                 >
-                  <USkeleton class="h-3.5 w-20"/>
-                  <USkeleton class="h-3.5 w-20"/>
+                  <USkeleton class="h-3.5 w-20" />
+                  <USkeleton class="h-3.5 w-20" />
                 </div>
               </div>
             </UCard>

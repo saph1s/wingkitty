@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
 
 type OnboardingResult = components["schemas"]["GpoOnboardingResult"];
 
@@ -9,9 +9,9 @@ const props = defineProps<{
   initialToken?: string;
 }>();
 
-const open = defineModel<boolean>("open", {default: false});
+const open = defineModel<boolean>("open", { default: false });
 
-const {t} = useI18n();
+const { t } = useI18n();
 const toast = useToast();
 
 const rawToken = ref(props.initialToken ?? "");
@@ -39,10 +39,10 @@ async function loadSnippets() {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const {data, error} = await apiClient.POST(
+    const { data, error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/onboarding",
       {
-        params: {path: {feedSlug: props.feedSlug}},
+        params: { path: { feedSlug: props.feedSlug } },
         body: {
           rawToken: rawToken.value.trim() || null,
           explicitSource: explicitSource.value,
@@ -73,7 +73,7 @@ async function copyText(key: string, text: string) {
 }
 
 function downloadFile(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], {type: mime});
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -83,10 +83,10 @@ function downloadFile(filename: string, content: string, mime: string) {
 }
 
 const tabs = computed(() => [
-  {label: t("onboarding.tabAdmx"), value: "admx", icon: "i-lucide-file-json"},
-  {label: t("onboarding.tabReg"), value: "reg", icon: "i-lucide-file-code"},
-  {label: t("onboarding.tabPs"), value: "ps", icon: "i-lucide-terminal"},
-  {label: t("onboarding.tabIntune"), value: "intune", icon: "i-lucide-cloud"},
+  { label: t("onboarding.tabAdmx"), value: "admx", icon: "i-lucide-file-json" },
+  { label: t("onboarding.tabReg"), value: "reg", icon: "i-lucide-file-code" },
+  { label: t("onboarding.tabPs"), value: "ps", icon: "i-lucide-terminal" },
+  { label: t("onboarding.tabIntune"), value: "intune", icon: "i-lucide-cloud" },
 ]);
 
 const activeSnippet = computed(() => {
@@ -168,14 +168,14 @@ const activeSnippet = computed(() => {
             class="flex items-center justify-between gap-3 rounded-lg border border-default bg-muted px-3.5 py-3"
           >
             <div class="min-w-0 flex-1 space-y-1.5">
-              <USkeleton class="h-3 w-20"/>
-              <USkeleton class="h-3.5 w-3/4"/>
+              <USkeleton class="h-3 w-20" />
+              <USkeleton class="h-3.5 w-3/4" />
             </div>
-            <USkeleton class="h-7 w-16 shrink-0"/>
+            <USkeleton class="h-7 w-16 shrink-0" />
           </div>
 
           <div class="flex items-center gap-4 border-b border-default pb-2.5">
-            <USkeleton v-for="i in 4" :key="i" class="h-4 w-20"/>
+            <USkeleton v-for="i in 4" :key="i" class="h-4 w-20" />
           </div>
 
           <div
@@ -184,19 +184,19 @@ const activeSnippet = computed(() => {
             <div
               class="flex items-center justify-between border-b border-default px-3.5 py-2.5"
             >
-              <USkeleton class="h-3.5 w-48"/>
+              <USkeleton class="h-3.5 w-48" />
               <div class="flex items-center gap-2">
-                <USkeleton class="h-6 w-14"/>
-                <USkeleton class="h-6 w-20"/>
+                <USkeleton class="h-6 w-14" />
+                <USkeleton class="h-6 w-20" />
               </div>
             </div>
             <div class="space-y-2.5 p-3.5">
-              <USkeleton class="h-3.5 w-1/3"/>
-              <USkeleton class="h-3.5 w-5/6"/>
-              <USkeleton class="h-3.5 w-2/3"/>
-              <USkeleton class="h-3.5 w-3/4"/>
-              <USkeleton class="h-3.5 w-1/2"/>
-              <USkeleton class="h-3.5 w-4/5"/>
+              <USkeleton class="h-3.5 w-1/3" />
+              <USkeleton class="h-3.5 w-5/6" />
+              <USkeleton class="h-3.5 w-2/3" />
+              <USkeleton class="h-3.5 w-3/4" />
+              <USkeleton class="h-3.5 w-1/2" />
+              <USkeleton class="h-3.5 w-4/5" />
             </div>
           </div>
         </div>
@@ -281,7 +281,7 @@ const activeSnippet = computed(() => {
               </div>
               <pre
                 class="max-h-72 overflow-auto p-3.5 font-mono text-xs leading-relaxed text-default"
-              >{{ activeSnippet.content }}</pre>
+                >{{ activeSnippet.content }}</pre>
             </div>
 
             <div v-else key="intune" class="space-y-3">
@@ -346,7 +346,7 @@ const activeSnippet = computed(() => {
                 </div>
                 <pre
                   class="max-h-48 overflow-auto p-3.5 font-mono text-xs leading-relaxed text-default"
-                >{{ result.intuneOmaUriValue }}</pre>
+                  >{{ result.intuneOmaUriValue }}</pre>
               </div>
             </div>
           </Transition>

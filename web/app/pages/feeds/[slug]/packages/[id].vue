@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import type {BreadcrumbItem, TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError, formatBytes, formatNumber, formatShortDate,} from "~/api/client";
-import type {components} from "~/api/schema";
-import {useAuthStore} from "~/stores/auth";
+import type { BreadcrumbItem, TableColumn } from "@nuxt/ui";
+import {
+  apiClient,
+  formatApiError,
+  formatBytes,
+  formatNumber,
+  formatShortDate,
+} from "~/api/client";
+import type { components } from "~/api/schema";
+import { useAuthStore } from "~/stores/auth";
 
 type PackageDetail = components["schemas"]["PackageDetailDto"];
 type VersionDetail = components["schemas"]["PackageVersionDetailDto"];
@@ -10,7 +16,7 @@ type InstallerDetail = components["schemas"]["InstallerDetailDto"];
 
 const route = useRoute();
 const router = useRouter();
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 const auth = useAuthStore();
 const toast = useToast();
 
@@ -39,9 +45,9 @@ useHead(() => ({
 }));
 
 const breadcrumbs = computed<BreadcrumbItem[]>(() => [
-  {label: t("feeds.title"), to: "/feeds"},
-  {label: feedSlug.value, to: `/feeds/${feedSlug.value}`},
-  {label: packageId.value},
+  { label: t("feeds.title"), to: "/feeds" },
+  { label: feedSlug.value, to: `/feeds/${feedSlug.value}` },
+  { label: packageId.value },
 ]);
 
 const installCommand = computed(() => {
@@ -58,16 +64,16 @@ const prettyManifest = computed(() =>
 );
 
 const installerColumns = computed<TableColumn<InstallerDetail>[]>(() => [
-  {accessorKey: "architecture", header: t("packages.architecture")},
-  {accessorKey: "installerType", header: t("packages.installerType")},
-  {accessorKey: "scope", header: t("packages.scope")},
+  { accessorKey: "architecture", header: t("packages.architecture") },
+  { accessorKey: "installerType", header: t("packages.installerType") },
+  { accessorKey: "scope", header: t("packages.scope") },
   {
     accessorKey: "sizeBytes",
     header: t("packages.size"),
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
-  {accessorKey: "switches", header: t("packages.switches")},
-  {accessorKey: "installerSha256", header: t("packages.sha256")},
+  { accessorKey: "switches", header: t("packages.switches") },
+  { accessorKey: "installerSha256", header: t("packages.sha256") },
 ]);
 
 function statusTone(status: VersionDetail["status"] | null | undefined) {
@@ -104,8 +110,8 @@ async function loadPackagePermissions(feedId: string, pkgId: string) {
     return;
   }
   try {
-    const {data} = await apiClient.GET("/api/v1/rbac/effective-permissions", {
-      params: {query: {userId, feedId, packageIdentifier: pkgId}},
+    const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
+      params: { query: { userId, feedId, packageIdentifier: pkgId } },
     });
     packagePermissions.value = data?.effectivePermissions ?? [];
   } catch {
@@ -127,7 +133,7 @@ async function loadPackage() {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const {data, error} = await apiClient.GET(
+    const { data, error } = await apiClient.GET(
       "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}",
       {
         params: {
@@ -164,7 +170,7 @@ async function loadVersion(version: string) {
   selectedVersion.value = version;
   loadingVersion.value = true;
   try {
-    const {data, error} = await apiClient.GET(
+    const { data, error } = await apiClient.GET(
       "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}",
       {
         params: {
@@ -191,7 +197,7 @@ async function approveVersion() {
   mutating.value = true;
   errorMsg.value = null;
   try {
-    const {error} = await apiClient.POST(
+    const { error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}/status",
       {
         params: {
@@ -201,7 +207,7 @@ async function approveVersion() {
             version: selectedVersion.value,
           },
         },
-        body: {targetStatus: "Published", comment: null},
+        body: { targetStatus: "Published", comment: null },
       },
     );
     if (error) {
@@ -230,7 +236,7 @@ async function quarantineVersion() {
   mutating.value = true;
   quarantineError.value = null;
   try {
-    const {error} = await apiClient.POST(
+    const { error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}/status",
       {
         params: {
@@ -268,7 +274,7 @@ async function confirmDeleteVersion() {
   mutating.value = true;
   errorMsg.value = null;
   try {
-    const {error} = await apiClient.DELETE(
+    const { error } = await apiClient.DELETE(
       "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}",
       {
         params: {
@@ -324,8 +330,8 @@ async function copyText(text: string, markCmd = false) {
       <template #header>
         <UDashboardNavbar>
           <template #leading>
-            <UDashboardSidebarCollapse/>
-            <UBreadcrumb :items="breadcrumbs"/>
+            <UDashboardSidebarCollapse />
+            <UBreadcrumb :items="breadcrumbs" />
           </template>
 
           <template v-if="auth.isAuthenticated && versionDetail" #right>
@@ -382,16 +388,16 @@ async function copyText(text: string, markCmd = false) {
           <div v-if="loading" class="space-y-6" aria-busy="true">
             <div class="space-y-4">
               <div class="space-y-2">
-                <USkeleton class="h-7 w-56"/>
-                <USkeleton class="h-3.5 w-80"/>
-                <USkeleton class="h-4 w-96 max-w-full"/>
+                <USkeleton class="h-7 w-56" />
+                <USkeleton class="h-3.5 w-80" />
+                <USkeleton class="h-4 w-96 max-w-full" />
               </div>
 
               <div
                 class="flex items-center justify-between gap-3 rounded-xl border border-default bg-elevated px-4 py-3"
               >
-                <USkeleton class="h-4 w-72 max-w-full"/>
-                <USkeleton class="h-7 w-16"/>
+                <USkeleton class="h-4 w-72 max-w-full" />
+                <USkeleton class="h-7 w-16" />
               </div>
             </div>
 
@@ -408,10 +414,10 @@ async function copyText(text: string, markCmd = false) {
                     class="flex items-center justify-between gap-2 rounded-lg px-2 py-2"
                   >
                     <div class="space-y-1.5">
-                      <USkeleton class="h-3.5 w-20"/>
-                      <USkeleton class="h-3 w-16"/>
+                      <USkeleton class="h-3.5 w-20" />
+                      <USkeleton class="h-3 w-16" />
                     </div>
-                    <USkeleton class="size-2.5 rounded-full"/>
+                    <USkeleton class="size-2.5 rounded-full" />
                   </div>
                 </div>
               </UCard>
@@ -420,8 +426,8 @@ async function copyText(text: string, markCmd = false) {
                 <UCard :ui="{ body: 'p-0' }">
                   <template #header>
                     <div class="flex items-center justify-between gap-2">
-                      <USkeleton class="h-4 w-40"/>
-                      <USkeleton class="h-3.5 w-8"/>
+                      <USkeleton class="h-4 w-40" />
+                      <USkeleton class="h-3.5 w-8" />
                     </div>
                   </template>
                   <TableSkeleton
@@ -433,12 +439,12 @@ async function copyText(text: string, markCmd = false) {
 
                 <UCard :title="t('packages.manifestJson')">
                   <div class="space-y-2">
-                    <USkeleton class="h-3.5 w-1/3"/>
-                    <USkeleton class="h-3.5 w-2/3"/>
-                    <USkeleton class="h-3.5 w-1/2"/>
-                    <USkeleton class="h-3.5 w-3/4"/>
-                    <USkeleton class="h-3.5 w-2/5"/>
-                    <USkeleton class="h-3.5 w-3/5"/>
+                    <USkeleton class="h-3.5 w-1/3" />
+                    <USkeleton class="h-3.5 w-2/3" />
+                    <USkeleton class="h-3.5 w-1/2" />
+                    <USkeleton class="h-3.5 w-3/4" />
+                    <USkeleton class="h-3.5 w-2/5" />
+                    <USkeleton class="h-3.5 w-3/5" />
                   </div>
                 </UCard>
               </div>
@@ -531,7 +537,7 @@ async function copyText(text: string, markCmd = false) {
                         {{ formatShortDate(ver.createdAt, locale) }}
                       </div>
                     </div>
-                    <StatusDot :tone="statusTone(ver.status)"/>
+                    <StatusDot :tone="statusTone(ver.status)" />
                   </button>
                 </div>
               </UCard>
@@ -545,8 +551,8 @@ async function copyText(text: string, markCmd = false) {
                 <UCard :ui="{ body: 'p-0' }">
                   <template #header>
                     <div class="flex items-center justify-between gap-2">
-                      <USkeleton class="h-4 w-40"/>
-                      <USkeleton class="h-3.5 w-8"/>
+                      <USkeleton class="h-4 w-40" />
+                      <USkeleton class="h-3.5 w-8" />
                     </div>
                   </template>
                   <TableSkeleton
@@ -558,11 +564,11 @@ async function copyText(text: string, markCmd = false) {
 
                 <UCard :title="t('packages.manifestJson')">
                   <div class="space-y-2">
-                    <USkeleton class="h-3.5 w-1/3"/>
-                    <USkeleton class="h-3.5 w-2/3"/>
-                    <USkeleton class="h-3.5 w-1/2"/>
-                    <USkeleton class="h-3.5 w-3/4"/>
-                    <USkeleton class="h-3.5 w-2/5"/>
+                    <USkeleton class="h-3.5 w-1/3" />
+                    <USkeleton class="h-3.5 w-2/3" />
+                    <USkeleton class="h-3.5 w-1/2" />
+                    <USkeleton class="h-3.5 w-3/4" />
+                    <USkeleton class="h-3.5 w-2/5" />
                   </div>
                 </UCard>
               </div>
@@ -683,7 +689,7 @@ async function copyText(text: string, markCmd = false) {
                   </template>
                   <pre
                     class="max-h-96 overflow-auto bg-muted p-4 font-mono text-xs leading-relaxed text-default"
-                  >{{ prettyManifest }}</pre>
+                    >{{ prettyManifest }}</pre>
                 </UCard>
               </div>
             </div>

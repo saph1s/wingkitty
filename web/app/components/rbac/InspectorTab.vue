@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type {TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
+import type { TableColumn } from "@nuxt/ui";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
 
 type UserDto = components["schemas"]["UserDto"];
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
@@ -15,7 +15,7 @@ const props = defineProps<{
   feeds: FeedSummary[];
 }>();
 
-const {t} = useI18n();
+const { t } = useI18n();
 
 const inspectUserId = ref<string | undefined>(props.users[0]?.id);
 const inspectFeedId = ref<string>(ALL_FEEDS_SENTINEL);
@@ -31,7 +31,7 @@ watch(
       inspectUserId.value = list[0]!.id;
     }
   },
-  {immediate: true},
+  { immediate: true },
 );
 
 const userItems = computed(() =>
@@ -42,7 +42,7 @@ const userItems = computed(() =>
 );
 
 const feedItems = computed(() => [
-  {label: t("common.allFeeds"), value: ALL_FEEDS_SENTINEL},
+  { label: t("common.allFeeds"), value: ALL_FEEDS_SENTINEL },
   ...props.feeds.map((f) => ({
     label: `${f.displayName} (${f.slug})`,
     value: f.id,
@@ -50,13 +50,13 @@ const feedItems = computed(() => [
 ]);
 
 const grantColumns = computed<TableColumn<PermissionGrantSource>[]>(() => [
-  {accessorKey: "roleName", header: t("rbac.colRole")},
-  {accessorKey: "subjectName", header: t("rbac.colSubject")},
-  {accessorKey: "scopeType", header: t("rbac.colScope")},
+  { accessorKey: "roleName", header: t("rbac.colRole") },
+  { accessorKey: "subjectName", header: t("rbac.colSubject") },
+  { accessorKey: "scopeType", header: t("rbac.colScope") },
   {
     accessorKey: "permissions",
     header: t("rbac.effectivePermissions"),
-    meta: {class: {td: "whitespace-normal"}},
+    meta: { class: { td: "whitespace-normal" } },
   },
 ]);
 
@@ -70,7 +70,7 @@ async function runInspector() {
         ? undefined
         : inspectFeedId.value;
 
-    const {data, error} = await apiClient.GET(
+    const { data, error } = await apiClient.GET(
       "/api/v1/rbac/effective-permissions",
       {
         params: {
@@ -151,19 +151,19 @@ async function runInspector() {
         <div class="space-y-4">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-3">
-              <USkeleton class="h-4 w-28"/>
-              <USkeleton class="h-3.5 w-16"/>
+              <USkeleton class="h-4 w-28" />
+              <USkeleton class="h-3.5 w-16" />
             </div>
-            <USkeleton class="h-3.5 w-24"/>
+            <USkeleton class="h-3.5 w-24" />
           </div>
           <div class="flex flex-wrap gap-1.5">
-            <USkeleton v-for="i in 6" :key="i" class="h-6 w-32 rounded"/>
+            <USkeleton v-for="i in 6" :key="i" class="h-6 w-32 rounded" />
           </div>
         </div>
       </UCard>
 
       <UCard :title="t('rbac.matchedBindings')" :ui="{ body: 'p-0' }">
-        <TableSkeleton :rows="3" :columns="4" :two-line-first="false"/>
+        <TableSkeleton :rows="3" :columns="4" :two-line-first="false" />
       </UCard>
     </div>
 

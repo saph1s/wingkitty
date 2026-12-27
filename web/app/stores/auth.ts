@@ -1,6 +1,6 @@
-import {defineStore} from "pinia";
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
+import { defineStore } from "pinia";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
 
 export type AuthMeResponse = components["schemas"]["AuthMeResponse"];
 
@@ -44,7 +44,7 @@ export const useAuthStore = defineStore("auth", () => {
     loading.value = true;
     const request = (async () => {
       try {
-        const {data, error} = await apiClient.GET("/api/v1/auth/me");
+        const { data, error } = await apiClient.GET("/api/v1/auth/me");
         if (!error && data) {
           session.value = data;
           loaded.value = true;
@@ -66,8 +66,8 @@ export const useAuthStore = defineStore("auth", () => {
     username: string,
     password: string,
   ): Promise<{ ok: boolean; error?: string }> {
-    const {data, error} = await apiClient.POST("/api/v1/auth/login", {
-      body: {username, password},
+    const { data, error } = await apiClient.POST("/api/v1/auth/login", {
+      body: { username, password },
     });
     if (error || !data) {
       return {
@@ -77,7 +77,7 @@ export const useAuthStore = defineStore("auth", () => {
     }
     session.value = data;
     loaded.value = true;
-    return {ok: true};
+    return { ok: true };
   }
 
   async function setupInitialAdmin(payload: {
@@ -86,7 +86,7 @@ export const useAuthStore = defineStore("auth", () => {
     email?: string | null;
     displayName?: string | null;
   }): Promise<{ ok: boolean; error?: string }> {
-    const {data, error} = await apiClient.POST("/api/v1/auth/setup", {
+    const { data, error } = await apiClient.POST("/api/v1/auth/setup", {
       body: {
         username: payload.username,
         password: payload.password,
@@ -102,7 +102,7 @@ export const useAuthStore = defineStore("auth", () => {
     }
     session.value = data;
     loaded.value = true;
-    return {ok: true};
+    return { ok: true };
   }
 
   async function logout(): Promise<void> {

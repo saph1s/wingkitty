@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
-import type {CompletedUpload} from "~/components/ChunkedUploader.vue";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
+import type { CompletedUpload } from "~/components/ChunkedUploader.vue";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
 
 const route = useRoute();
 const router = useRouter();
-const {t} = useI18n();
+const { t } = useI18n();
 const toast = useToast();
 
 useHead(() => ({
@@ -86,7 +86,7 @@ const manual = reactive({
 });
 
 const yamlFiles = ref<Array<{ fileName: string; content: string }>>([
-  {fileName: "manifest.yaml", content: ""},
+  { fileName: "manifest.yaml", content: "" },
 ]);
 const yamlBoundBlobSha256 = ref("");
 const yamlPublishImmediately = ref(true);
@@ -95,7 +95,7 @@ onMounted(async () => {
   loadingFeeds.value = true;
   errorMsg.value = null;
   try {
-    const {data, error} = await apiClient.GET("/api/v1/feeds");
+    const { data, error } = await apiClient.GET("/api/v1/feeds");
     if (error) {
       errorMsg.value = formatApiError(error);
       return;
@@ -152,7 +152,7 @@ async function onYamlDiskFilesSelected(event: Event) {
 
   const loaded: Array<{ fileName: string; content: string }> = [];
   for (const file of Array.from(files)) {
-    loaded.push({fileName: file.name, content: await file.text()});
+    loaded.push({ fileName: file.name, content: await file.text() });
   }
   yamlFiles.value = loaded;
   input.value = "";
@@ -168,10 +168,10 @@ async function submitManual() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const {data, error} = await apiClient.POST(
+    const { data, error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/packages",
       {
-        params: {path: {feedSlug: selectedFeedSlug.value}},
+        params: { path: { feedSlug: selectedFeedSlug.value } },
         body: {
           packageIdentifier: manual.packageIdentifier.trim(),
           packageVersion: manual.packageVersion.trim(),
@@ -198,7 +198,7 @@ async function submitManual() {
               productCode: manual.productCode.trim() || null,
               upgradeCode: manual.upgradeCode.trim() || null,
               switches: manual.silentSwitch.trim()
-                ? {silent: manual.silentSwitch.trim()}
+                ? { silent: manual.silentSwitch.trim() }
                 : null,
             },
           ],
@@ -235,13 +235,13 @@ async function submitYaml() {
   errorMsg.value = null;
   try {
     const bindings = yamlBoundBlobSha256.value.trim()
-      ? {"0": yamlBoundBlobSha256.value.trim()}
+      ? { "0": yamlBoundBlobSha256.value.trim() }
       : null;
 
-    const {data, error} = await apiClient.POST(
+    const { data, error } = await apiClient.POST(
       "/api/v1/feeds/{feedSlug}/packages/import-yaml",
       {
-        params: {path: {feedSlug: selectedFeedSlug.value}},
+        params: { path: { feedSlug: selectedFeedSlug.value } },
         body: {
           files: nonEmpty,
           installerBlobBindings: bindings,
@@ -275,7 +275,7 @@ async function submitYaml() {
       <template #header>
         <UDashboardNavbar :title="t('publish.title')">
           <template #leading>
-            <UDashboardSidebarCollapse/>
+            <UDashboardSidebarCollapse />
           </template>
 
           <template v-if="selectedFeedSlug" #right>
@@ -313,15 +313,15 @@ async function submitYaml() {
           <UCard :title="t('publish.uploadSection')">
             <div v-if="loadingFeeds" class="space-y-4" aria-busy="true">
               <div class="space-y-2">
-                <USkeleton class="h-3.5 w-24"/>
-                <USkeleton class="h-9 w-full sm:max-w-md"/>
+                <USkeleton class="h-3.5 w-24" />
+                <USkeleton class="h-9 w-full sm:max-w-md" />
               </div>
               <div
                 class="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-default px-6 py-10"
               >
-                <USkeleton class="size-10 rounded-full"/>
-                <USkeleton class="h-4 w-56"/>
-                <USkeleton class="h-3.5 w-40"/>
+                <USkeleton class="size-10 rounded-full" />
+                <USkeleton class="h-4 w-56" />
+                <USkeleton class="h-3.5 w-40" />
               </div>
             </div>
 
@@ -392,11 +392,11 @@ async function submitYaml() {
                   </UFormField>
 
                   <UFormField :label="t('publish.license')" required>
-                    <UInput v-model="manual.license" required class="w-full"/>
+                    <UInput v-model="manual.license" required class="w-full" />
                   </UFormField>
 
                   <UFormField :label="t('publish.moniker')">
-                    <UInput v-model="manual.moniker" class="w-full font-mono"/>
+                    <UInput v-model="manual.moniker" class="w-full font-mono" />
                   </UFormField>
                 </div>
 
@@ -418,7 +418,7 @@ async function submitYaml() {
                   </UFormField>
                 </div>
 
-                <USeparator/>
+                <USeparator />
 
                 <div class="grid gap-4 sm:grid-cols-3">
                   <UFormField :label="t('publish.architecture')">

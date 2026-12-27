@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {formatBytes, formatNumber} from "~/api/client";
+import { formatBytes, formatNumber } from "~/api/client";
 
 const props = defineProps<{
   physicalBytes: number;
@@ -8,7 +8,7 @@ const props = defineProps<{
   uniqueBlobs: number;
 }>();
 
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 
 const totalBytes = computed(() =>
   Math.max(props.logicalBytes, props.physicalBytes + props.savedBytes),
@@ -50,7 +50,7 @@ const savedWidthPercent = computed(() => {
         class="font-mono text-xs font-medium tabular-nums"
         :class="savedPercent > 0 ? 'text-success' : 'text-muted'"
       >
-        {{ t("dashboard.storageSavedPercent", {percent: savedPercent}) }}
+        {{ t("dashboard.storageSavedPercent", { percent: savedPercent }) }}
       </span>
     </div>
 
@@ -70,7 +70,7 @@ const savedWidthPercent = computed(() => {
     <dl class="space-y-2 text-xs">
       <div class="flex items-center justify-between gap-4">
         <dt class="flex items-center gap-2 text-muted">
-          <span class="size-2 shrink-0 rounded-full bg-primary"/>
+          <span class="size-2 shrink-0 rounded-full bg-primary" />
           {{ t("dashboard.physicalLabel") }}
         </dt>
         <dd class="font-mono font-medium text-highlighted tabular-nums">
@@ -80,7 +80,7 @@ const savedWidthPercent = computed(() => {
 
       <div class="flex items-center justify-between gap-4">
         <dt class="flex items-center gap-2 text-muted">
-          <span class="size-2 shrink-0 rounded-full bg-success"/>
+          <span class="size-2 shrink-0 rounded-full bg-success" />
           {{ t("dashboard.savedLabel") }}
         </dt>
         <dd class="font-mono font-medium text-success tabular-nums">

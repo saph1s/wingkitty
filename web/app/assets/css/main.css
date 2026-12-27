@@ -2,9 +2,11 @@
 @import "@nuxt/ui";
 
 @theme static {
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo,
-  Consolas, monospace;
+  --font-sans:
+    "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono:
+    "IBM Plex Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo,
+    Consolas, monospace;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
@@ -32,14 +34,16 @@
 /* Restrained page & tab transitions (unslop motion tokens) */
 .wk-page-enter-active,
 .wk-tab-enter-active {
-  transition: opacity 180ms var(--ease-out),
-  transform 180ms var(--ease-out);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
 }
 
 .wk-page-leave-active,
 .wk-tab-leave-active {
-  transition: opacity 120ms var(--ease-out),
-  transform 120ms var(--ease-out);
+  transition:
+    opacity 120ms var(--ease-out),
+    transform 120ms var(--ease-out);
 }
 
 .wk-page-enter-from,

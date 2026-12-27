@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import {VisArea, VisAxis, VisCrosshair, VisLine, VisTooltip, VisXYContainer,} from "@unovis/vue";
-import {formatBytes, formatNumber} from "~/api/client";
+import {
+  VisArea,
+  VisAxis,
+  VisCrosshair,
+  VisLine,
+  VisTooltip,
+  VisXYContainer,
+} from "@unovis/vue";
+import { formatBytes, formatNumber } from "~/api/client";
 
 export interface DownloadPoint {
   dayIndex: number;
@@ -14,7 +21,7 @@ const props = defineProps<{
   data: DownloadPoint[];
 }>();
 
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 
 const hasActivity = computed(() => props.data.some((pt) => pt.downloads > 0));
 
@@ -71,8 +78,8 @@ function tooltipTemplate(d: DownloadPoint): string {
       :y-domain="yDomain"
       :padding="{ top: 12, right: 12, bottom: 4, left: 4 }"
     >
-      <VisArea :x="x" :y="y" color="var(--ui-primary)" :opacity="0.14"/>
-      <VisLine :x="x" :y="y" color="var(--ui-primary)" :line-width="2"/>
+      <VisArea :x="x" :y="y" color="var(--ui-primary)" :opacity="0.14" />
+      <VisLine :x="x" :y="y" color="var(--ui-primary)" :line-width="2" />
       <VisAxis
         type="x"
         :tick-format="xTickFormat"
@@ -85,8 +92,8 @@ function tooltipTemplate(d: DownloadPoint): string {
         :num-ticks="4"
         :domain-line="false"
       />
-      <VisCrosshair :template="tooltipTemplate" color="var(--ui-primary)"/>
-      <VisTooltip/>
+      <VisCrosshair :template="tooltipTemplate" color="var(--ui-primary)" />
+      <VisTooltip />
     </VisXYContainer>
   </div>
 </template>

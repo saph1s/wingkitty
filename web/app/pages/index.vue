@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import type {TableColumn} from "@nuxt/ui";
-import {apiClient, formatNumber} from "~/api/client";
-import type {components} from "~/api/schema";
-import type {DownloadPoint} from "~/components/DownloadsChart.vue";
-import {useAuthStore} from "~/stores/auth";
+import type { TableColumn } from "@nuxt/ui";
+import { apiClient, formatNumber } from "~/api/client";
+import type { components } from "~/api/schema";
+import type { DownloadPoint } from "~/components/DownloadsChart.vue";
+import { useAuthStore } from "~/stores/auth";
 
 type SystemInfo = components["schemas"]["SystemInfoResponse"];
 type DashboardSummary = components["schemas"]["DashboardSummaryDto"];
 type TopPackageStat = components["schemas"]["TopPackageStat"];
 
-const {t, locale} = useI18n();
+const { t, locale } = useI18n();
 const auth = useAuthStore();
 const router = useRouter();
 
@@ -139,7 +139,7 @@ onMounted(() => {
       <template #header>
         <UDashboardNavbar :title="t('dashboard.title')">
           <template #leading>
-            <UDashboardSidebarCollapse/>
+            <UDashboardSidebarCollapse />
           </template>
 
           <template #right>
@@ -189,9 +189,9 @@ onMounted(() => {
             <template v-if="loading && !summary">
               <UCard v-for="i in 4" :key="i">
                 <div class="space-y-3">
-                  <USkeleton class="h-3.5 w-20"/>
-                  <USkeleton class="h-8 w-24"/>
-                  <USkeleton class="h-3.5 w-32"/>
+                  <USkeleton class="h-3.5 w-20" />
+                  <USkeleton class="h-8 w-24" />
+                  <USkeleton class="h-3.5 w-32" />
                 </div>
               </UCard>
             </template>
@@ -226,11 +226,11 @@ onMounted(() => {
                   {{
                     summary
                       ? t("dashboard.publishedVersionsMeta", {
-                        count: formatNumber(
-                          summary.publishedVersions,
-                          locale,
-                        ),
-                      })
+                          count: formatNumber(
+                            summary.publishedVersions,
+                            locale,
+                          ),
+                        })
                       : "—"
                   }}
                 </div>
@@ -290,7 +290,7 @@ onMounted(() => {
                       {{ t("dashboard.downloadsChartSubtitle") }}
                     </p>
                   </div>
-                  <USkeleton v-if="loading && !summary" class="h-3.5 w-24"/>
+                  <USkeleton v-if="loading && !summary" class="h-3.5 w-24" />
                   <span
                     v-else-if="peakDownloads > 0"
                     class="font-mono text-xs text-muted tabular-nums"
@@ -320,10 +320,10 @@ onMounted(() => {
                   />
                 </div>
                 <div class="flex items-center justify-between pt-3">
-                  <USkeleton v-for="i in 6" :key="i" class="h-3 w-10"/>
+                  <USkeleton v-for="i in 6" :key="i" class="h-3 w-10" />
                 </div>
               </div>
-              <DownloadsChart v-else :data="downloadPoints"/>
+              <DownloadsChart v-else :data="downloadPoints" />
             </UCard>
 
             <div class="flex flex-col gap-6">
@@ -334,18 +334,18 @@ onMounted(() => {
                   aria-busy="true"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <USkeleton class="h-3.5 w-24"/>
-                    <USkeleton class="h-3.5 w-20"/>
+                    <USkeleton class="h-3.5 w-24" />
+                    <USkeleton class="h-3.5 w-20" />
                   </div>
-                  <USkeleton class="h-2.5 w-full rounded-full"/>
+                  <USkeleton class="h-2.5 w-full rounded-full" />
                   <div class="space-y-2.5">
                     <div
                       v-for="i in 3"
                       :key="i"
                       class="flex items-center justify-between gap-4"
                     >
-                      <USkeleton class="h-3.5 w-24"/>
-                      <USkeleton class="h-3.5 w-16"/>
+                      <USkeleton class="h-3.5 w-24" />
+                      <USkeleton class="h-3.5 w-16" />
                     </div>
                   </div>
                 </div>
@@ -369,8 +369,8 @@ onMounted(() => {
                     :key="i"
                     class="flex items-center justify-between gap-4"
                   >
-                    <USkeleton class="h-3.5 w-28"/>
-                    <USkeleton class="h-3.5 w-20"/>
+                    <USkeleton class="h-3.5 w-28" />
+                    <USkeleton class="h-3.5 w-20" />
                   </div>
                 </div>
                 <dl v-else class="space-y-2.5 text-xs">
@@ -469,7 +469,7 @@ onMounted(() => {
 
           <!-- Top Packages Ranked Table -->
           <UCard :title="t('dashboard.topPackagesTitle')" :ui="{ body: 'p-0' }">
-            <TableSkeleton v-if="loading && !summary" :rows="4" :columns="3"/>
+            <TableSkeleton v-if="loading && !summary" :rows="4" :columns="3" />
 
             <UEmpty
               v-else-if="!summary || summary.topPackages.length === 0"

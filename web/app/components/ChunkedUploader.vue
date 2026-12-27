@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {apiClient, formatApiError, formatBytes} from "~/api/client";
-import type {components} from "~/api/schema";
+import { apiClient, formatApiError, formatBytes } from "~/api/client";
+import type { components } from "~/api/schema";
 
 export type CompletedUpload = components["schemas"]["CompleteUploadResult"];
 
@@ -12,7 +12,7 @@ const emit = defineEmits<{
   completed: [result: CompletedUpload];
 }>();
 
-const {t} = useI18n();
+const { t } = useI18n();
 const toast = useToast();
 const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB resumable chunks
 
@@ -87,7 +87,7 @@ async function startUpload(file: File) {
   totalBytes.value = file.size;
 
   try {
-    const {data: init, error: initErr} = await apiClient.POST(
+    const { data: init, error: initErr } = await apiClient.POST(
       "/api/v1/uploads/init",
       {
         body: {
@@ -138,10 +138,10 @@ async function startUpload(file: File) {
 
     if (aborted.value) return;
 
-    const {data: done, error: doneErr} = await apiClient.POST(
+    const { data: done, error: doneErr } = await apiClient.POST(
       "/api/v1/uploads/{uploadId}/complete",
       {
-        params: {path: {uploadId: init.uploadId}},
+        params: { path: { uploadId: init.uploadId } },
         body: {},
       },
     );
@@ -182,7 +182,7 @@ async function uploadPartWithRetry(
         {
           method: "PUT",
           credentials: "include",
-          headers: {"Content-Type": "application/octet-stream"},
+          headers: { "Content-Type": "application/octet-stream" },
           body: chunk,
           signal,
         },
@@ -217,7 +217,7 @@ async function cancelUpload() {
   const id = activeUploadId.value;
   if (id) {
     await apiClient.DELETE("/api/v1/uploads/{uploadId}", {
-      params: {path: {uploadId: id}},
+      params: { path: { uploadId: id } },
     });
   }
   uploading.value = false;
@@ -268,7 +268,7 @@ async function copyHash(value: string) {
           <span
             class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accented text-muted"
           >
-            <UIcon name="i-lucide-upload-cloud" class="size-5"/>
+            <UIcon name="i-lucide-upload-cloud" class="size-5" />
           </span>
           <div>
             <div class="text-sm font-medium text-highlighted">
@@ -313,7 +313,7 @@ async function copyHash(value: string) {
           }}%)
         </span>
       </div>
-      <UProgress :model-value="progressPercent"/>
+      <UProgress :model-value="progressPercent" />
       <div class="flex justify-end">
         <UButton
           type="button"
@@ -342,7 +342,7 @@ async function copyHash(value: string) {
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
-          <StatusDot tone="success" :label="t('publish.uploadComplete')"/>
+          <StatusDot tone="success" :label="t('publish.uploadComplete')" />
           <span class="font-medium text-highlighted">
             {{ completed.fileName }}
           </span>

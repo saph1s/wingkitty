@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type {TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
+import type { TableColumn } from "@nuxt/ui";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
 
 type RoleDto = components["schemas"]["RoleDto"];
 type GroupDto = components["schemas"]["GroupDto"];
@@ -22,7 +22,7 @@ const emit = defineEmits<{
   changed: [];
 }>();
 
-const {t} = useI18n();
+const { t } = useI18n();
 const toast = useToast();
 
 const bindingModalOpen = ref(false);
@@ -44,7 +44,7 @@ const bindingForm = reactive({
 const scopeOptions: RoleScopeType[] = ["Global", "Feed", "PackagePrefix"];
 
 const roleItems = computed(() =>
-  props.roles.map((r) => ({label: r.name, value: r.id})),
+  props.roles.map((r) => ({ label: r.name, value: r.id })),
 );
 const userItems = computed(() =>
   props.users.map((u) => ({
@@ -66,13 +66,13 @@ const feedItems = computed(() =>
 );
 
 const columns = computed<TableColumn<RoleBindingDto>[]>(() => [
-  {accessorKey: "roleName", header: t("rbac.colRole")},
-  {id: "subject", header: t("rbac.colSubject")},
-  {accessorKey: "scopeType", header: t("rbac.colScope")},
+  { accessorKey: "roleName", header: t("rbac.colRole") },
+  { id: "subject", header: t("rbac.colSubject") },
+  { accessorKey: "scopeType", header: t("rbac.colScope") },
   {
     id: "actions",
     header: "",
-    meta: {class: {th: "text-right", td: "text-right"}},
+    meta: { class: { th: "text-right", td: "text-right" } },
   },
 ]);
 
@@ -88,7 +88,7 @@ function openCreateBinding() {
   bindingModalOpen.value = true;
 }
 
-defineExpose({openCreate: openCreateBinding});
+defineExpose({ openCreate: openCreateBinding });
 
 function bindingSubjectName(b: RoleBindingDto): string {
   return b.userId ? (b.username ?? "") : (b.groupName ?? "");
@@ -123,7 +123,7 @@ async function createBinding() {
 
   saving.value = true;
   try {
-    const {error} = await apiClient.POST("/api/v1/rbac/bindings", {
+    const { error } = await apiClient.POST("/api/v1/rbac/bindings", {
       body: {
         roleId: bindingForm.roleId,
         userId:
@@ -165,10 +165,10 @@ async function confirmDeleteBinding() {
   if (!deleteTarget.value) return;
   deleting.value = true;
   try {
-    const {error} = await apiClient.DELETE(
+    const { error } = await apiClient.DELETE(
       "/api/v1/rbac/bindings/{bindingId}",
       {
-        params: {path: {bindingId: deleteTarget.value.id}},
+        params: { path: { bindingId: deleteTarget.value.id } },
       },
     );
     if (error) {

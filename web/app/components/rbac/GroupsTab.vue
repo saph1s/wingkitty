@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type {TableColumn} from "@nuxt/ui";
-import {apiClient, formatApiError} from "~/api/client";
-import type {components} from "~/api/schema";
+import type { TableColumn } from "@nuxt/ui";
+import { apiClient, formatApiError } from "~/api/client";
+import type { components } from "~/api/schema";
 
 type GroupDto = components["schemas"]["GroupDto"];
 type UserDto = components["schemas"]["UserDto"];
@@ -12,20 +12,20 @@ const props = withDefaults(
     users: UserDto[];
     canManage?: boolean;
   }>(),
-  {canManage: true},
+  { canManage: true },
 );
 
 const emit = defineEmits<{
   changed: [];
 }>();
 
-const {t} = useI18n();
+const { t } = useI18n();
 const toast = useToast();
 
 const groupModalOpen = ref(false);
 const saving = ref(false);
 const modalError = ref<string | null>(null);
-const groupForm = reactive({name: "", description: ""});
+const groupForm = reactive({ name: "", description: "" });
 
 const addMemberGroup = ref<GroupDto | null>(null);
 const addMemberUserId = ref<string | undefined>(undefined);
@@ -43,17 +43,17 @@ const userItems = computed(() =>
 );
 
 const columns = computed<TableColumn<GroupDto>[]>(() => [
-  {accessorKey: "name", header: t("rbac.group")},
-  {accessorKey: "identitySource", header: t("rbac.colSource")},
+  { accessorKey: "name", header: t("rbac.group") },
+  { accessorKey: "identitySource", header: t("rbac.colSource") },
   {
     accessorKey: "members",
     header: t("rbac.members"),
-    meta: {class: {td: "whitespace-normal"}},
+    meta: { class: { td: "whitespace-normal" } },
   },
   {
     id: "actions",
     header: "",
-    meta: {class: {th: "text-right w-36", td: "text-right w-36"}},
+    meta: { class: { th: "text-right w-36", td: "text-right w-36" } },
   },
 ]);
 
@@ -64,7 +64,7 @@ function openCreateGroup() {
   groupModalOpen.value = true;
 }
 
-defineExpose({openCreate: openCreateGroup});
+defineExpose({ openCreate: openCreateGroup });
 
 function openAddMember(group: GroupDto) {
   addMemberError.value = null;
@@ -76,7 +76,7 @@ async function createGroup() {
   saving.value = true;
   modalError.value = null;
   try {
-    const {error} = await apiClient.POST("/api/v1/rbac/groups", {
+    const { error } = await apiClient.POST("/api/v1/rbac/groups", {
       body: {
         name: groupForm.name.trim(),
         description: groupForm.description.trim() || null,
@@ -102,8 +102,8 @@ async function confirmDeleteGroup() {
   if (!deleteTarget.value) return;
   deleting.value = true;
   try {
-    const {error} = await apiClient.DELETE("/api/v1/rbac/groups/{groupId}", {
-      params: {path: {groupId: deleteTarget.value.id}},
+    const { error } = await apiClient.DELETE("/api/v1/rbac/groups/{groupId}", {
+      params: { path: { groupId: deleteTarget.value.id } },
     });
     if (error) {
       toast.add({
@@ -131,11 +131,11 @@ async function addMemberToGroup() {
   addingMember.value = true;
   addMemberError.value = null;
   try {
-    const {error} = await apiClient.POST(
+    const { error } = await apiClient.POST(
       "/api/v1/rbac/groups/{groupId}/members",
       {
-        params: {path: {groupId: addMemberGroup.value.id}},
-        body: {userId: addMemberUserId.value},
+        params: { path: { groupId: addMemberGroup.value.id } },
+        body: { userId: addMemberUserId.value },
       },
     );
     if (error) {
@@ -156,9 +156,9 @@ async function addMemberToGroup() {
 }
 
 async function removeMember(groupId: string, userId: string) {
-  const {error} = await apiClient.DELETE(
+  const { error } = await apiClient.DELETE(
     "/api/v1/rbac/groups/{groupId}/members/{userId}",
-    {params: {path: {groupId, userId}}},
+    { params: { path: { groupId, userId } } },
   );
   if (error) {
     toast.add({
@@ -300,7 +300,7 @@ async function removeMember(groupId: string, userId: string) {
             />
           </UFormField>
           <UFormField :label="t('common.description')">
-            <UInput v-model="groupForm.description" class="w-full"/>
+            <UInput v-model="groupForm.description" class="w-full" />
           </UFormField>
         </form>
       </template>
