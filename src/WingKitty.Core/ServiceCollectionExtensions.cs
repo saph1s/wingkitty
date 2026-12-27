@@ -59,10 +59,9 @@ public static class ServiceCollectionExtensions
                 };
             });
 
-            var connectionString = configuration.ResolveDatabaseConnectionString();
-
-            services.AddDbContext<AppDbContext>(db =>
+            services.AddDbContext<AppDbContext>((sp, db) =>
             {
+                var connectionString = sp.GetRequiredService<IConfiguration>().ResolveDatabaseConnectionString();
                 db.UseNpgsql(connectionString, npgsql =>
                 {
                     npgsql.SetPostgresVersion(18, 0);

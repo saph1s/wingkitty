@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using NLog;
 using NLog.Web;
@@ -200,11 +201,12 @@ if (oidc.Enabled && !string.IsNullOrWhiteSpace(oidc.Authority) && !string.IsNull
 
 builder.Services.AddAuthorization();
 
-var dbConnectionString = builder.Configuration.ResolveDatabaseConnectionString();
-
 builder.Services.AddHealthChecks()
     .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
-    .AddNpgSql(dbConnectionString, name: "postgresql", tags: ["ready"]);
+    .AddNpgSql(
+        sp => sp.GetRequiredService<IConfiguration>().ResolveDatabaseConnectionString(),
+        name: "postgresql",
+        tags: ["ready"]);
 
 var otlpEndpoint = Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
 var otlpEnabled = !options.Network.AirGap && !string.IsNullOrWhiteSpace(otlpEndpoint);
@@ -254,11 +256,12 @@ var app = builder.Build();
 try
 {
     // Support dedicated init-container migration mode: `wingkitty-server --migrate-only`
+    var runtimeOptions = app.Services.GetRequiredService<IOptions<WingKittyOptions>>().Value;
     var migrateOnly = args.Contains("--migrate-only", StringComparer.OrdinalIgnoreCase);
-    if (migrateOnly || options.Database.AutoMigrate)
+    if (migrateOnly || runtimeOptions.Database.AutoMigrate)
     {
         var shouldMigrate = migrateOnly || !string.Equals(
-            builder.Configuration["WingKitty:Database:SkipStartupMigration"],
+            app.Configuration["WingKitty:Database:SkipStartupMigration"],
             "true",
             StringComparison.OrdinalIgnoreCase);
 
@@ -302,7 +305,7 @@ try
 
     if (app.Environment.IsDevelopment() ||
         app.Environment.IsEnvironment("Testing") ||
-        options.Observability.EnableOpenApi)
+        runtimeOptions.Observability.EnableOpenApi)
     {
         app.MapOpenApi("/openapi/{documentName}.json");
     }

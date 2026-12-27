@@ -226,6 +226,12 @@ public sealed class WinGetEndpointTests
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
+            builder.UseSetting("WingKitty:PublicBaseUrl", "http://localhost");
+            builder.UseSetting("WingKitty:Database:ConnectionString", connectionString);
+            builder.UseSetting("WingKitty:Database:AutoMigrate", "true");
+            builder.UseSetting("WingKitty:Storage:Provider", "Local");
+            builder.UseSetting("WingKitty:Storage:DeliveryMode", "Proxied");
+            builder.UseSetting("WingKitty:Storage:LocalPath", localBlobsPath);
             builder.ConfigureAppConfiguration((_, cfg) =>
             {
                 cfg.AddInMemoryCollection(new Dictionary<string, string?>
