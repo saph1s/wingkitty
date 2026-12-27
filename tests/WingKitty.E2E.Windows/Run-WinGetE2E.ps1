@@ -52,6 +52,8 @@ function New-DemoPortableExe
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
     <AssemblyName>wkdemo</AssemblyName>
     <Version>$Version</Version>
     <PublishSingleFile>true</PublishSingleFile>
@@ -61,13 +63,13 @@ function New-DemoPortableExe
 "@ | Set-Content -Path (Join-Path $projDir "wkdemo.csproj") -Encoding UTF8
 
     @"
-Console.WriteLine("WingKitty E2E Demo $Version");
+System.Console.WriteLine("WingKitty E2E Demo $Version");
 "@ | Set-Content -Path (Join-Path $projDir "Program.cs") -Encoding UTF8
 
-    & dotnet publish (Join-Path $projDir "wkdemo.csproj") -c Release -r win-x64 --no-self-contained -o $OutputDir | Out-Null
+    $publishOut = & dotnet publish (Join-Path $projDir "wkdemo.csproj") -c Release -r win-x64 --no-self-contained -o $OutputDir 2>&1
     if ($LASTEXITCODE -ne 0)
     {
-        throw "Failed to build demo portable executable for version $Version"
+        throw "Failed to build demo portable executable for version $Version`:`n$( $publishOut -join "`n" )"
     }
 
     return (Join-Path $OutputDir "wkdemo.exe")
@@ -245,7 +247,14 @@ try
     Invoke-RestMethod -Uri "$baseUrl/api/v1/feeds/$feedSlug/packages" -Method Post -ContentType "application/json" -Body $pkgV1Body -WebSession $session | Out-Null
 
     Write-Host "6. Running real winget.exe source add -> search -> show -> install..." -ForegroundColor Yellow
-    & winget source remove --name $sourceName 2> $null | Out-Null
+    try
+    {
+        & winget source remove --name $sourceName 2> $null | Out-Null
+    }
+    catch
+    {
+        # Ignore if source does not exist yet
+    }
     Invoke-WinGet -Arguments @("source", "add", "--name", $sourceName, "--arg", $sourceUrl, "--type", "Microsoft.Rest", "--accept-source-agreements")
 
     $searchOut = Invoke-WinGet -Arguments @("search", "--source", $sourceName, $packageId)
@@ -294,6 +303,20 @@ try
     Invoke-WinGet -Arguments @("source", "remove", "--name", $sourceName)
 
     Write-Host "ALL WINDOWS WINGET E2E CHECKS PASSED!" -ForegroundColor Green
+}
+catch
+{
+    if (Test-Path (Join-Path $workDir "server.stdout.log"))
+    {
+        Write-Host "--- wingkitty-server STDOUT ---" -ForegroundColor DarkYellow
+        Get-Content -Path (Join-Path $workDir "server.stdout.log") -Tail 80
+    }
+    if (Test-Path (Join-Path $workDir "server.stderr.log"))
+    {
+        Write-Host "--- wingkitty-server STDERR ---" -ForegroundColor DarkYellow
+        Get-Content -Path (Join-Path $workDir "server.stderr.log") -Tail 80
+    }
+    throw
 }
 finally
 {
