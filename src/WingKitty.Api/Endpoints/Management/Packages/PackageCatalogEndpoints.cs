@@ -1,5 +1,7 @@
 using WingKitty.Api.Infrastructure;
+using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
+using WingKitty.Core.Features.Notifications;
 using WingKitty.Core.Features.Packages;
 using WingKitty.Core.Features.Rbac;
 using WingKitty.Core.Security;
@@ -66,8 +68,8 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
         }
 
         var allowedPrefixes = access.HasFullFeedRead ? null : access.ReadablePackagePrefixes;
-        return Results.Ok(await queryService.ListPackagesAsync(
-            feed.Id, access.IncludeUnpublished, q, page ?? 1, pageSize ?? 25, allowedPrefixes, ct));
+        return Results.Ok(await queryService.ListPackagesForFeedAsync(
+            feed, access.IncludeUnpublished, q, page ?? 1, pageSize ?? 25, allowedPrefixes, ct));
     }
 
     private static async Task<IResult> GetPackageDetailAsync(
@@ -115,7 +117,7 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             return denied!;
 
         var detail =
-            await queryService.GetVersionDetailAsync(feed.Id, packageIdentifier, version, includeUnpublished, ct);
+            await queryService.GetVersionDetailForFeedAsync(feed, packageIdentifier, version, includeUnpublished, ct);
         return detail is null
             ? ApiErrorResults.NotFound($"Package version '{packageIdentifier}@{version}' was not found.", httpContext)
             : Results.Ok(detail);
@@ -193,6 +195,31 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             canPublishDirectly: canPublish,
             ct);
 
+        await EndpointAuth.RecordAuditAsync(
+            httpContext,
+            "package.published",
+            "PackageVersion",
+            $"{feed.Slug}/{created.PackageIdentifier}@{created.Version}",
+            new { status = created.Status.ToString() },
+            ct: ct);
+
+        await EndpointAuth.DispatchNotificationAsync(
+            httpContext,
+            created.Status == PackageVersionStatus.PendingApproval
+                ? NotificationEventTypes.PackagePendingApproval
+                : NotificationEventTypes.PackagePublished,
+            $"{created.PackageIdentifier} {created.Version} ({created.Status})",
+            $"Published to feed '{feed.Slug}' by {EndpointAuth.GetActorName(httpContext)}.",
+            feed.Id,
+            new Dictionary<string, string>
+            {
+                ["Feed"] = feed.Slug,
+                ["Package"] = created.PackageIdentifier,
+                ["Version"] = created.Version,
+                ["Status"] = created.Status.ToString(),
+            },
+            ct);
+
         return Results.Created(
             $"/api/v1/feeds/{feed.Slug}/packages/{Uri.EscapeDataString(created.PackageIdentifier)}/versions/{Uri.EscapeDataString(created.Version)}",
             created);
@@ -237,6 +264,31 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             userId.Value,
             request.PublishImmediately,
             canPublishDirectly: canPublish,
+            ct);
+
+        await EndpointAuth.RecordAuditAsync(
+            httpContext,
+            "package.yaml_imported",
+            "PackageVersion",
+            $"{feed.Slug}/{created.PackageIdentifier}@{created.Version}",
+            new { status = created.Status.ToString(), fileCount = request.Files.Count },
+            ct: ct);
+
+        await EndpointAuth.DispatchNotificationAsync(
+            httpContext,
+            created.Status == PackageVersionStatus.PendingApproval
+                ? NotificationEventTypes.PackagePendingApproval
+                : NotificationEventTypes.PackagePublished,
+            $"{created.PackageIdentifier} {created.Version} imported to {feed.Slug}",
+            $"YAML manifest imported by {EndpointAuth.GetActorName(httpContext)}. Status: {created.Status}.",
+            feed.Id,
+            new Dictionary<string, string>
+            {
+                ["Feed"] = feed.Slug,
+                ["Package"] = created.PackageIdentifier,
+                ["Version"] = created.Version,
+                ["Status"] = created.Status.ToString(),
+            },
             ct);
 
         return Results.Created(

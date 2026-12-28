@@ -42,6 +42,10 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
             return;
         }
 
+        var requestedVersion = context.Request.Headers["Version"].FirstOrDefault();
+        var negotiated = WinGetApiVersion.Negotiate(requestedVersion);
+        context.Response.Headers["Version"] = negotiated.ToString();
+
         if (!TryParseWinGetRoute(context.Request.Path.Value, out var feedSlug, out var urlToken))
         {
             await WriteWinGetErrorAsync(context, StatusCodes.Status404NotFound, "Invalid WinGet source route.");
@@ -114,8 +118,6 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
                 return;
         }
 
-        var requestedVersion = context.Request.Headers["Version"].FirstOrDefault();
-        var negotiated = WinGetApiVersion.Negotiate(requestedVersion);
         context.Items[ContextItemKey] = new WinGetRequestContext(feed, negotiated);
 
         await next(context);
@@ -190,6 +192,12 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
 
     public static async Task WriteWinGetErrorAsync(HttpContext context, int statusCode, string message)
     {
+        if (!context.Response.Headers.ContainsKey("Version"))
+        {
+            var negotiated = WinGetApiVersion.Negotiate(context.Request.Headers["Version"].FirstOrDefault());
+            context.Response.Headers["Version"] = negotiated.ToString();
+        }
+
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json; charset=utf-8";
         IReadOnlyList<WinGetError> errors = [new WinGetError(statusCode, message)];

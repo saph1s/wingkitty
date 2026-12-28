@@ -72,8 +72,14 @@ public sealed class FeedsEndpoints : IEndpointModule
                 request.AllowAnonymousCatalog,
                 request.RequireAuthenticode,
                 request.RequireFourEyesApproval,
-                request.AllowedCidrs),
+                request.AllowedCidrs,
+                request.IsImmutable,
+                request.AllowedAuthenticodeThumbprints),
             ct);
+
+        await EndpointAuth.RecordAuditAsync(
+            httpContext, "feed.created", "Feed", created.Slug,
+            new { created.FeedType, created.AuthMode, created.IsImmutable }, ct: ct);
 
         return Results.Created($"/api/v1/feeds/{created.Slug}", created);
     }
@@ -93,6 +99,16 @@ public sealed class FeedsEndpoints : IEndpointModule
         var access = await rbac.GetFeedCatalogAccessAsync(userId, feed.Id, feed.AllowAnonymousCatalog, ct);
         if (!access.Allowed)
         {
+            var rawToken = EndpointAuth.TryExtractFeedToken(httpContext);
+            if (!string.IsNullOrWhiteSpace(rawToken))
+            {
+                var tokenService = httpContext.RequestServices.GetRequiredService<FeedTokenService>();
+                var validated = await tokenService.ValidateTokenWithDetailsAsync(
+                    feed.Id, rawToken, ["feed:push", "feed:promote", "feed:read"], ct);
+                if (validated.IsValid)
+                    return Results.Ok(feed);
+            }
+
             return userId.HasValue
                 ? ApiErrorResults.Forbidden($"Missing required permission '{Permissions.FeedRead}'.", httpContext)
                 : ApiErrorResults.Unauthorized(ctx: httpContext);
@@ -109,6 +125,9 @@ public sealed class FeedsEndpoints : IEndpointModule
         FeedService feedService,
         CancellationToken ct)
     {
+        if (!httpContext.User.GetUserId().HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
@@ -128,8 +147,18 @@ public sealed class FeedsEndpoints : IEndpointModule
                 request.AllowAnonymousCatalog,
                 request.RequireAuthenticode,
                 request.RequireFourEyesApproval,
-                request.AllowedCidrs),
+                request.AllowedCidrs,
+                request.IsImmutable,
+                request.AllowedAuthenticodeThumbprints),
             ct);
+
+        await EndpointAuth.RecordAuditAsync(
+            httpContext, "feed.updated", "Feed", updated.Slug,
+            new
+            {
+                updated.AuthMode, updated.DeliveryMode, updated.RequireAuthenticode, updated.RequireFourEyesApproval,
+                updated.IsImmutable
+            }, ct: ct);
 
         return Results.Ok(updated);
     }
@@ -141,6 +170,9 @@ public sealed class FeedsEndpoints : IEndpointModule
         FeedService feedService,
         CancellationToken ct)
     {
+        if (!httpContext.User.GetUserId().HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
@@ -151,6 +183,7 @@ public sealed class FeedsEndpoints : IEndpointModule
             return denied;
 
         await feedService.DeleteFeedAsync(feedSlug, ct);
+        await EndpointAuth.RecordAuditAsync(httpContext, "feed.deleted", "Feed", feed.Slug, ct: ct);
         return Results.NoContent();
     }
 }

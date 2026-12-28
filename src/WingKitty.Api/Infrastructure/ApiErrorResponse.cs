@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
@@ -103,6 +105,13 @@ public sealed partial class WingKittyExceptionHandler(ILogger<WingKittyException
             UnauthorizedAccessException ex => (StatusCodes.Status403Forbidden, "forbidden", ex.Message),
             KeyNotFoundException ex => (StatusCodes.Status404NotFound, "not_found", ex.Message),
             InvalidOperationException ex => (StatusCodes.Status409Conflict, "conflict", ex.Message),
+            DbUpdateException { InnerException: PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } } =>
+                (StatusCodes.Status409Conflict, "conflict", "A conflicting resource with the same key already exists."),
+            DbUpdateException
+                {
+                    InnerException: PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation }
+                } =>
+                (StatusCodes.Status409Conflict, "conflict", "Operation violates a resource reference constraint."),
             _ => (StatusCodes.Status500InternalServerError, "internal_error", "An unexpected server error occurred."),
         };
 
@@ -113,6 +122,8 @@ public sealed partial class WingKittyExceptionHandler(ILogger<WingKittyException
 
         if (httpContext.Request.Path.StartsWithSegments("/s", StringComparison.OrdinalIgnoreCase))
         {
+            var negotiated = WinGetApiVersion.Negotiate(httpContext.Request.Headers["Version"].FirstOrDefault());
+            httpContext.Response.Headers["Version"] = negotiated.ToString();
             httpContext.Response.ContentType = "application/json; charset=utf-8";
             IReadOnlyList<WinGetError> errors = [new WinGetError(statusCode, message)];
             var json = WinGetJsonSerializer.Serialize(errors);
