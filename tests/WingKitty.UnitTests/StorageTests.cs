@@ -188,8 +188,12 @@ public sealed class StorageTests : IDisposable
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new SignatureEnvelope("kid-1", "ES384", [1, 2, 3, 4]));
 
-        public Task<bool> VerifyAsync(ReadOnlyMemory<byte> payload, SignatureEnvelope signature,
+        public Task<SignatureEnvelope> SignCompactAsync(ReadOnlyMemory<byte> payload,
             CancellationToken cancellationToken = default) =>
+            Task.FromResult(new SignatureEnvelope("kid-1", "ES384", [1, 2, 3, 4]));
+
+        public Task<bool> VerifyAsync(ReadOnlyMemory<byte> payload, SignatureEnvelope signature,
+            bool allowRetiredKeys = false, CancellationToken cancellationToken = default) =>
             Task.FromResult(true);
 
         public Task<IReadOnlyList<PublicSigningKeyInfo>> GetPublicKeysAsync(
