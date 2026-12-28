@@ -41,7 +41,8 @@ public sealed record InstallerDetailDto(
     InstallerSwitchesRecord? Switches,
     IReadOnlyList<InstallerArpEntryRecord>? ArpEntries,
     IReadOnlyList<InstallerExpectedReturnCodeRecord>? ExpectedReturnCodes,
-    ScanStatus ScanStatus);
+    ScanStatus ScanStatus,
+    InstallerAuthenticodeRecord? Authenticode = null);
 
 public sealed record VersionSummaryDto(
     Guid Id,

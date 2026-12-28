@@ -81,4 +81,40 @@ public sealed class BlobRegistryService(AppDbContext db, TimeProvider timeProvid
             .Where(b => b.Sha256 == normalized && b.RefCount > 0)
             .ExecuteUpdateAsync(s => s.SetProperty(b => b.RefCount, b => b.RefCount - 1), cancellationToken);
     }
+
+    public async Task IncrementRefCountsAsync(
+        IEnumerable<string> hashes,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var group in hashes
+                     .Where(h => !string.IsNullOrWhiteSpace(h))
+                     .Select(BlobStorageKey.NormalizeSha256)
+                     .GroupBy(h => h, StringComparer.Ordinal))
+        {
+            var sha = group.Key;
+            var delta = group.Count();
+            await db.Blobs
+                .Where(b => b.Sha256 == sha)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.RefCount, b => b.RefCount + delta), cancellationToken);
+        }
+    }
+
+    public async Task DecrementRefCountsAsync(
+        IEnumerable<string> hashes,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var group in hashes
+                     .Where(h => !string.IsNullOrWhiteSpace(h))
+                     .Select(BlobStorageKey.NormalizeSha256)
+                     .GroupBy(h => h, StringComparer.Ordinal))
+        {
+            var sha = group.Key;
+            var delta = group.Count();
+            await db.Blobs
+                .Where(b => b.Sha256 == sha && b.RefCount > 0)
+                .ExecuteUpdateAsync(
+                    s => s.SetProperty(b => b.RefCount, b => b.RefCount > delta ? b.RefCount - delta : 0),
+                    cancellationToken);
+        }
+    }
 }

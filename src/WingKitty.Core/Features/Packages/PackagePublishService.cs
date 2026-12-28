@@ -6,6 +6,7 @@ using WingKitty.Core.Caching;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Features.Uploads;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
@@ -18,14 +19,24 @@ public sealed class PackagePublishService(
     AppDbContext db,
     PackageQueryService queryService,
     BlobRegistryService blobRegistry,
+    BlobAnalysisService blobAnalysisService,
     HybridCache cache,
     TimeProvider timeProvider)
 {
+    public Task<PackageVersionDetailDto> PublishFromCommandAsync(
+        Feed feed,
+        PublishPackageVersionCommand command,
+        Guid? actorUserId,
+        bool canPublishDirectly,
+        CancellationToken cancellationToken = default) =>
+        PublishFromCommandAsync(feed, command, actorUserId, canPublishDirectly, null, cancellationToken);
+
     public async Task<PackageVersionDetailDto> PublishFromCommandAsync(
         Feed feed,
         PublishPackageVersionCommand command,
         Guid? actorUserId,
         bool canPublishDirectly,
+        IReadOnlyDictionary<string, BlobAnalysisResponse>? precomputedAnalyses,
         CancellationToken cancellationToken = default)
     {
         if (command.Installers.Count == 0)
@@ -54,12 +65,339 @@ public sealed class PackagePublishService(
                 : null,
         };
 
-        var manifestInstallers = new List<InstallerManifest>(command.Installers.Count);
+        var (manifestInstallers, blobBindings) = BuildManifestInstallers(command.Installers);
+
+        var parsed = new ParsedWinGetManifest(
+            command.PackageIdentifier.Trim(),
+            new ManifestVersion
+            {
+                PackageVersion = command.PackageVersion.Trim(),
+                Channel = command.Channel?.Trim(),
+                DefaultLocale = defaultLocale,
+                Installers = manifestInstallers,
+            });
+
+        return await SaveManifestVersionAsync(
+            feed,
+            parsed,
+            blobBindings,
+            new PublishActorContext(actorUserId, command.PublishImmediately, canPublishDirectly, precomputedAnalyses),
+            cancellationToken);
+    }
+
+    public async Task<PackageVersionDetailDto> ImportYamlAsync(
+        Feed feed,
+        IReadOnlyList<YamlManifestFileInput> yamlFiles,
+        IReadOnlyDictionary<int, string>? installerBlobBindings,
+        Guid? actorUserId,
+        bool publishImmediately,
+        bool canPublishDirectly,
+        CancellationToken cancellationToken = default)
+    {
+        var parsed = WinGetYamlManifestParser.Parse(yamlFiles);
+        return await ImportParsedManifestAsync(
+            feed,
+            parsed,
+            installerBlobBindings,
+            actorUserId,
+            publishImmediately,
+            canPublishDirectly,
+            cancellationToken);
+    }
+
+    public async Task<PackageVersionDetailDto> ImportParsedManifestAsync(
+        Feed feed,
+        ParsedWinGetManifest parsed,
+        IReadOnlyDictionary<int, string>? installerBlobBindings,
+        Guid? actorUserId,
+        bool publishImmediately,
+        bool canPublishDirectly,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedBindings = installerBlobBindings is null
+            ? new Dictionary<int, string>()
+            : installerBlobBindings
+                .Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
+                .ToDictionary(kv => kv.Key, kv => BlobStorageKey.NormalizeSha256(kv.Value));
+
+        return await SaveManifestVersionAsync(
+            feed,
+            parsed,
+            normalizedBindings,
+            new PublishActorContext(actorUserId, publishImmediately, canPublishDirectly, null),
+            cancellationToken);
+    }
+
+    private async Task<PackageVersionDetailDto> SaveManifestVersionAsync(
+        Feed feed,
+        ParsedWinGetManifest parsed,
+        Dictionary<int, string> blobBindings,
+        PublishActorContext actor,
+        CancellationToken cancellationToken)
+    {
+        if (feed.FeedType == FeedType.Virtual)
+        {
+            throw new InvalidOperationException(
+                "Cannot publish packages directly into a Virtual feed. Publish to one of its target feeds instead.");
+        }
+
+        var sourceInstallers = parsed.Version.Installers ?? [];
+        if (sourceInstallers.Count == 0)
+            throw new ArgumentException("Manifest must include at least one installer.");
+
+        var outOfRange = blobBindings.Keys.FirstOrDefault(k => k < 0 || k >= sourceInstallers.Count);
+        if (blobBindings.Keys.Any(k => k < 0 || k >= sourceInstallers.Count))
+            throw new ArgumentException($"Installer blob binding index {outOfRange} is out of range.");
+
+        var now = timeProvider.GetUtcNow();
+        var packageId = parsed.PackageIdentifier.Trim();
+        var versionStr = parsed.Version.PackageVersion.Trim();
+        var defaultLocale = parsed.Version.DefaultLocale;
+        var status = ResolveInitialStatus(feed, actor.PublishImmediately, actor.CanPublishDirectly);
+
+        var (package, isNewPackage) = await ResolveOrCreatePackageAsync(
+            feed, packageId, versionStr, defaultLocale, status, now, cancellationToken);
+
+        var prepared = await PrepareInstallersAsync(
+            feed, sourceInstallers, blobBindings, actor.PrecomputedAnalyses, now, cancellationToken);
+
+        if (prepared.ExtractedIconSha is not null &&
+            string.IsNullOrWhiteSpace(package.IconBlobSha256) &&
+            (isNewPackage || status == PackageVersionStatus.Published))
+        {
+            package.IconBlobSha256 = prepared.ExtractedIconSha;
+            prepared.ReferencedBlobs.Add(prepared.ExtractedIconSha);
+        }
+
+        var canonicalVersion = parsed.Version with { Installers = prepared.CanonicalInstallers };
+        var manifestJson = WinGetJsonSerializer.Serialize(canonicalVersion);
+        var (tags, monikers, commands) =
+            ExtractSearchMetadata(parsed.Version, defaultLocale, prepared.CanonicalInstallers);
+
+        var packageVersion = new PackageVersion
+        {
+            Package = package,
+            Version = versionStr,
+            NormalizedVersion = WinGetVersionComparer.Normalize(versionStr),
+            Channel = parsed.Version.Channel?.Trim(),
+            Status = status,
+            DefaultLocale = defaultLocale.PackageLocale,
+            ManifestJson = manifestJson,
+            SearchText = BuildSearchText(packageId, canonicalVersion, tags, monikers, commands, prepared.Entities),
+            Tags = tags,
+            Monikers = monikers,
+            Commands = commands,
+            CreatedByUserId = actor.ActorUserId,
+            CreatedAt = now,
+            PublishedAt = status == PackageVersionStatus.Published ? now : null,
+            Installers = prepared.Entities,
+        };
+
+        var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
+        await using var tx = useTransaction
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        db.PackageVersions.Add(packageVersion);
+        await db.SaveChangesAsync(cancellationToken);
+
+        await blobRegistry.IncrementRefCountsAsync(prepared.ReferencedBlobs, cancellationToken);
+
+        if (tx is not null)
+            await tx.CommitAsync(cancellationToken);
+
+        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.Package(feed.Slug, packageId), cancellationToken);
+
+        return (await queryService.GetVersionDetailAsync(feed.Id, packageId, versionStr, includeUnpublished: true,
+            cancellationToken))!;
+    }
+
+    private async Task<(Package Package, bool IsNew)> ResolveOrCreatePackageAsync(
+        Feed feed,
+        string packageId,
+        string versionStr,
+        DefaultLocaleManifest defaultLocale,
+        PackageVersionStatus status,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var package = await db.Packages.FirstOrDefaultAsync(
+            p => p.FeedId == feed.Id && p.PackageIdentifier == packageId,
+            cancellationToken);
+
+        if (package is null)
+        {
+            package = new Package
+            {
+                FeedId = feed.Id,
+                PackageIdentifier = packageId,
+                DefaultName = defaultLocale.PackageName ?? packageId,
+                DefaultPublisher = defaultLocale.Publisher ?? "Unknown",
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+            db.Packages.Add(package);
+            return (package, true);
+        }
+
+        var dup = await db.PackageVersions.AnyAsync(
+            v => v.PackageId == package.Id && v.Version == versionStr,
+            cancellationToken);
+        if (dup)
+        {
+            throw new InvalidOperationException(
+                $"Version '{versionStr}' of '{packageId}' already exists in feed '{feed.Slug}'.");
+        }
+
+        // Only mutate live catalog display metadata when the new version is immediately Published.
+        if (status == PackageVersionStatus.Published)
+        {
+            package.DefaultName = defaultLocale.PackageName ?? package.DefaultName;
+            package.DefaultPublisher = defaultLocale.Publisher ?? package.DefaultPublisher;
+            package.UpdatedAt = now;
+        }
+
+        return (package, false);
+    }
+
+    private async Task<PreparedInstallersResult> PrepareInstallersAsync(
+        Feed feed,
+        IReadOnlyList<InstallerManifest> sourceInstallers,
+        Dictionary<int, string> blobBindings,
+        IReadOnlyDictionary<string, BlobAnalysisResponse>? precomputedAnalyses,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var requiredBlobs = blobBindings.Values.Distinct(StringComparer.Ordinal).ToArray();
+        var existingBlobs = requiredBlobs.Length > 0
+            ? await db.Blobs
+                .AsNoTracking()
+                .Where(b => requiredBlobs.Contains(b.Sha256))
+                .Select(b => b.Sha256)
+                .ToHashSetAsync(StringComparer.Ordinal, cancellationToken)
+            : new HashSet<string>(StringComparer.Ordinal);
+
+        var referencedBlobs = new List<string>();
+        var canonicalInstallers = new List<InstallerManifest>(sourceInstallers.Count);
+        var installerEntities = new List<Installer>(sourceInstallers.Count);
+        var seenInstallerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var analysisCache = new Dictionary<string, BlobAnalysisResponse>(StringComparer.Ordinal);
+        string? extractedIconSha = null;
+
+        for (var i = 0; i < sourceInstallers.Count; i++)
+        {
+            var inst = sourceInstallers[i];
+            string? boundBlobSha = null;
+            if (blobBindings.TryGetValue(i, out var bound))
+            {
+                if (!existingBlobs.Contains(bound))
+                    throw new KeyNotFoundException($"Uploaded blob '{bound}' was not found.");
+
+                boundBlobSha = bound;
+                referencedBlobs.Add(bound);
+            }
+
+            var effectiveSha256 = ValidateInstallerSource(inst, boundBlobSha, i);
+            var installerIdentifier = string.IsNullOrWhiteSpace(inst.InstallerIdentifier)
+                ? $"{inst.Architecture}-{inst.InstallerType}-{i + 1}".ToLowerInvariant()
+                : inst.InstallerIdentifier.Trim();
+
+            if (!seenInstallerIds.Add(installerIdentifier))
+                throw new ArgumentException($"Duplicate InstallerIdentifier '{installerIdentifier}' in manifest.");
+
+            var (authenticode, analyzedSigSha, iconSha) = await AnalyzeBoundBlobAsync(
+                boundBlobSha, i, precomputedAnalyses, analysisCache, cancellationToken);
+
+            if (extractedIconSha is null && !string.IsNullOrWhiteSpace(iconSha))
+                extractedIconSha = iconSha;
+
+            AuthenticodePolicyValidator.ValidateForFeed(feed, boundBlobSha, authenticode, installerIdentifier, now);
+
+            var resolvedSigSha = inst.SignatureSha256?.Trim().ToLowerInvariant() ?? analyzedSigSha;
+            canonicalInstallers.Add(inst with
+            {
+                InstallerIdentifier = installerIdentifier,
+                InstallerUrl = boundBlobSha is not null ? null : inst.InstallerUrl?.Trim(),
+                InstallerSha256 = effectiveSha256,
+                SignatureSha256 = resolvedSigSha,
+            });
+
+            installerEntities.Add(MapInstallerEntity(
+                inst, installerIdentifier, boundBlobSha, effectiveSha256, resolvedSigSha, authenticode));
+        }
+
+        return new PreparedInstallersResult(canonicalInstallers, installerEntities, referencedBlobs, extractedIconSha);
+    }
+
+    private async Task<(InstallerAuthenticodeRecord? Authenticode, string? SignatureSha256, string? IconSha)>
+        AnalyzeBoundBlobAsync(
+            string? boundBlobSha,
+            int index,
+            IReadOnlyDictionary<string, BlobAnalysisResponse>? precomputedAnalyses,
+            Dictionary<string, BlobAnalysisResponse> analysisCache,
+            CancellationToken cancellationToken)
+    {
+        if (boundBlobSha is null)
+            return (null, null, null);
+
+        if (precomputedAnalyses is not null && precomputedAnalyses.TryGetValue(boundBlobSha, out var precomputed))
+            return (precomputed.Authenticode, precomputed.SignatureSha256, precomputed.IconBlobSha256);
+
+        if (!analysisCache.TryGetValue(boundBlobSha, out var analysis))
+        {
+            try
+            {
+                analysis = await blobAnalysisService.AnalyzeBlobAsync(
+                    boundBlobSha, persistIconBlob: true, cancellationToken: cancellationToken);
+                analysisCache[boundBlobSha] = analysis;
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new ArgumentException($"Installer #{index + 1} failed binary safety analysis: {ex.Message}", ex);
+            }
+        }
+
+        return (analysis.Authenticode, analysis.SignatureSha256, analysis.IconBlobSha256);
+    }
+
+    private static string ValidateInstallerSource(InstallerManifest inst, string? boundBlobSha, int index)
+    {
+        var effectiveSha256 = boundBlobSha ?? inst.InstallerSha256?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(effectiveSha256) || !BlobStorageKey.IsValidSha256(effectiveSha256))
+        {
+            throw new ArgumentException(
+                $"Installer #{index + 1} requires either a valid uploaded BlobSha256 or a 64-char InstallerSha256.");
+        }
+
+        if (boundBlobSha is null)
+        {
+            if (string.IsNullOrWhiteSpace(inst.InstallerUrl))
+            {
+                throw new ArgumentException(
+                    $"Installer #{index + 1} requires either an uploaded BlobSha256 or an ExternalUrl.");
+            }
+
+            if (!Uri.TryCreate(inst.InstallerUrl.Trim(), UriKind.Absolute, out var externalUri) ||
+                (externalUri.Scheme != Uri.UriSchemeHttp && externalUri.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new ArgumentException(
+                    $"Installer #{index + 1} ExternalUrl must be an absolute HTTP or HTTPS URL.");
+            }
+        }
+
+        return effectiveSha256;
+    }
+
+    private static (List<InstallerManifest> Installers, Dictionary<int, string> BlobBindings) BuildManifestInstallers(
+        IReadOnlyList<PublishInstallerInput> inputs)
+    {
+        var manifestInstallers = new List<InstallerManifest>(inputs.Count);
         var blobBindings = new Dictionary<int, string>();
 
-        for (var i = 0; i < command.Installers.Count; i++)
+        for (var i = 0; i < inputs.Count; i++)
         {
-            var input = command.Installers[i];
+            var input = inputs[i];
             if (!string.IsNullOrWhiteSpace(input.BlobSha256))
                 blobBindings[i] = BlobStorageKey.NormalizeSha256(input.BlobSha256);
 
@@ -102,189 +440,16 @@ public sealed class PackagePublishService(
             });
         }
 
-        var parsed = new ParsedWinGetManifest(
-            command.PackageIdentifier.Trim(),
-            new ManifestVersion
-            {
-                PackageVersion = command.PackageVersion.Trim(),
-                Channel = command.Channel?.Trim(),
-                DefaultLocale = defaultLocale,
-                Installers = manifestInstallers,
-            });
-
-        return await SaveManifestVersionAsync(
-            feed,
-            parsed,
-            blobBindings,
-            actorUserId,
-            command.PublishImmediately,
-            canPublishDirectly,
-            cancellationToken);
+        return (manifestInstallers, blobBindings);
     }
 
-    public async Task<PackageVersionDetailDto> ImportYamlAsync(
-        Feed feed,
-        IReadOnlyList<YamlManifestFileInput> yamlFiles,
-        IReadOnlyDictionary<int, string>? installerBlobBindings,
-        Guid? actorUserId,
-        bool publishImmediately,
-        bool canPublishDirectly,
-        CancellationToken cancellationToken = default)
+    private static (string[] Tags, string[] Monikers, string[] Commands) ExtractSearchMetadata(
+        ManifestVersion version,
+        DefaultLocaleManifest defaultLocale,
+        List<InstallerManifest> canonicalInstallers)
     {
-        var parsed = WinGetYamlManifestParser.Parse(yamlFiles);
-        return await ImportParsedManifestAsync(
-            feed,
-            parsed,
-            installerBlobBindings,
-            actorUserId,
-            publishImmediately,
-            canPublishDirectly,
-            cancellationToken);
-    }
-
-    public async Task<PackageVersionDetailDto> ImportParsedManifestAsync(
-        Feed feed,
-        ParsedWinGetManifest parsed,
-        IReadOnlyDictionary<int, string>? installerBlobBindings,
-        Guid? actorUserId,
-        bool publishImmediately,
-        bool canPublishDirectly,
-        CancellationToken cancellationToken = default)
-    {
-        var normalizedBindings = new Dictionary<int, string>();
-        if (installerBlobBindings is not null)
-        {
-            foreach (var (index, sha) in installerBlobBindings)
-            {
-                if (!string.IsNullOrWhiteSpace(sha))
-                    normalizedBindings[index] = BlobStorageKey.NormalizeSha256(sha);
-            }
-        }
-
-        return await SaveManifestVersionAsync(
-            feed,
-            parsed,
-            normalizedBindings,
-            actorUserId,
-            publishImmediately,
-            canPublishDirectly,
-            cancellationToken);
-    }
-
-    private async Task<PackageVersionDetailDto> SaveManifestVersionAsync(
-        Feed feed,
-        ParsedWinGetManifest parsed,
-        Dictionary<int, string> blobBindings,
-        Guid? actorUserId,
-        bool publishImmediately,
-        bool canPublishDirectly,
-        CancellationToken cancellationToken)
-    {
-        if (feed.FeedType == FeedType.Virtual)
-        {
-            throw new InvalidOperationException(
-                "Cannot publish packages directly into a Virtual feed. Publish to one of its target feeds instead.");
-        }
-
-        var now = timeProvider.GetUtcNow();
-        var packageId = parsed.PackageIdentifier.Trim();
-        var versionStr = parsed.Version.PackageVersion.Trim();
-        var defaultLocale = parsed.Version.DefaultLocale;
-
-        var package = await db.Packages.FirstOrDefaultAsync(
-            p => p.FeedId == feed.Id && p.PackageIdentifier == packageId,
-            cancellationToken);
-
-        if (package is null)
-        {
-            package = new Package
-            {
-                FeedId = feed.Id,
-                PackageIdentifier = packageId,
-                DefaultName = defaultLocale.PackageName ?? packageId,
-                DefaultPublisher = defaultLocale.Publisher ?? "Unknown",
-                CreatedAt = now,
-                UpdatedAt = now,
-            };
-            db.Packages.Add(package);
-        }
-        else
-        {
-            var dup = await db.PackageVersions.AnyAsync(
-                v => v.PackageId == package.Id && v.Version == versionStr,
-                cancellationToken);
-            if (dup)
-            {
-                throw new InvalidOperationException(
-                    $"Version '{versionStr}' of '{packageId}' already exists in feed '{feed.Slug}'.");
-            }
-
-            package.DefaultName = defaultLocale.PackageName ?? package.DefaultName;
-            package.DefaultPublisher = defaultLocale.Publisher ?? package.DefaultPublisher;
-            package.UpdatedAt = now;
-        }
-
-        var sourceInstallers = parsed.Version.Installers ?? [];
-        if (sourceInstallers.Count == 0)
-            throw new ArgumentException("Manifest must include at least one installer.");
-
-        var referencedBlobs = new List<string>();
-        var canonicalInstallers = new List<InstallerManifest>(sourceInstallers.Count);
-        var installerEntities = new List<Installer>(sourceInstallers.Count);
-
-        for (var i = 0; i < sourceInstallers.Count; i++)
-        {
-            var inst = sourceInstallers[i];
-            string? boundBlobSha = null;
-            if (blobBindings.TryGetValue(i, out var bound))
-            {
-                var blob = await db.Blobs.AsNoTracking().FirstOrDefaultAsync(b => b.Sha256 == bound, cancellationToken)
-                           ?? throw new KeyNotFoundException($"Uploaded blob '{bound}' was not found.");
-                boundBlobSha = blob.Sha256;
-                referencedBlobs.Add(blob.Sha256);
-            }
-
-            var effectiveSha256 = boundBlobSha ?? inst.InstallerSha256?.Trim().ToLowerInvariant();
-            if (string.IsNullOrWhiteSpace(effectiveSha256) || !BlobStorageKey.IsValidSha256(effectiveSha256))
-            {
-                throw new ArgumentException(
-                    $"Installer #{i + 1} requires either a valid uploaded BlobSha256 or a 64-char InstallerSha256.");
-            }
-
-            if (boundBlobSha is null)
-            {
-                if (string.IsNullOrWhiteSpace(inst.InstallerUrl))
-                {
-                    throw new ArgumentException(
-                        $"Installer #{i + 1} requires either an uploaded BlobSha256 or an ExternalUrl.");
-                }
-
-                if (!Uri.TryCreate(inst.InstallerUrl.Trim(), UriKind.Absolute, out var externalUri) ||
-                    (externalUri.Scheme != Uri.UriSchemeHttp && externalUri.Scheme != Uri.UriSchemeHttps))
-                {
-                    throw new ArgumentException(
-                        $"Installer #{i + 1} ExternalUrl must be an absolute HTTP or HTTPS URL.");
-                }
-            }
-
-            var installerIdentifier = string.IsNullOrWhiteSpace(inst.InstallerIdentifier)
-                ? $"{inst.Architecture}-{inst.InstallerType}-{i + 1}".ToLowerInvariant()
-                : inst.InstallerIdentifier.Trim();
-
-            canonicalInstallers.Add(inst with
-            {
-                InstallerIdentifier = installerIdentifier,
-                InstallerSha256 = effectiveSha256,
-            });
-
-            installerEntities.Add(MapInstallerEntity(inst, installerIdentifier, boundBlobSha, effectiveSha256));
-        }
-
-        var canonicalVersion = parsed.Version with { Installers = canonicalInstallers };
-        var manifestJson = WinGetJsonSerializer.Serialize(canonicalVersion);
-
         var tags = (defaultLocale.Tags ?? [])
-            .Concat((parsed.Version.Locales ?? []).SelectMany(l => l.Tags ?? []))
+            .Concat((version.Locales ?? []).SelectMany(l => l.Tags ?? []))
             .Select(t => t.Trim().ToLowerInvariant())
             .Where(t => !string.IsNullOrEmpty(t))
             .Distinct(StringComparer.Ordinal)
@@ -301,52 +466,16 @@ public sealed class PackagePublishService(
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        var status = ResolveInitialStatus(feed, publishImmediately, canPublishDirectly);
-        var packageVersion = new PackageVersion
-        {
-            Package = package,
-            Version = versionStr,
-            NormalizedVersion = WinGetVersionComparer.Normalize(versionStr),
-            Channel = parsed.Version.Channel?.Trim(),
-            Status = status,
-            DefaultLocale = defaultLocale.PackageLocale,
-            ManifestJson = manifestJson,
-            SearchText = BuildSearchText(packageId, canonicalVersion, tags, monikers, commands, installerEntities),
-            Tags = tags,
-            Monikers = monikers,
-            Commands = commands,
-            CreatedByUserId = actorUserId,
-            CreatedAt = now,
-            PublishedAt = status == PackageVersionStatus.Published ? now : null,
-            Installers = installerEntities,
-        };
-
-        var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
-        await using var tx = useTransaction
-            ? await db.Database.BeginTransactionAsync(cancellationToken)
-            : null;
-
-        db.PackageVersions.Add(packageVersion);
-        await db.SaveChangesAsync(cancellationToken);
-
-        foreach (var sha in referencedBlobs)
-            await blobRegistry.IncrementRefCountAsync(sha, cancellationToken);
-
-        if (tx is not null)
-            await tx.CommitAsync(cancellationToken);
-
-        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
-        await cache.RemoveByTagAsync(WingKittyCacheTags.Package(feed.Slug, packageId), cancellationToken);
-
-        return (await queryService.GetVersionDetailAsync(feed.Id, packageId, versionStr, includeUnpublished: true,
-            cancellationToken))!;
+        return (tags, monikers, commands);
     }
 
     private static Installer MapInstallerEntity(
         InstallerManifest inst,
         string installerIdentifier,
         string? boundBlobSha,
-        string effectiveSha256) =>
+        string effectiveSha256,
+        string? signatureSha256,
+        InstallerAuthenticodeRecord? authenticode) =>
         new()
         {
             InstallerIdentifier = installerIdentifier,
@@ -358,7 +487,7 @@ public sealed class PackagePublishService(
             ExternalUrl = boundBlobSha is null ? inst.InstallerUrl?.Trim() : null,
             BlobSha256 = boundBlobSha,
             InstallerSha256 = effectiveSha256,
-            SignatureSha256 = inst.SignatureSha256?.Trim().ToLowerInvariant(),
+            SignatureSha256 = signatureSha256,
             ProductCode = inst.ProductCode?.Trim()
                           ?? inst.AppsAndFeaturesEntries?.FirstOrDefault(a => !string.IsNullOrWhiteSpace(a.ProductCode))
                               ?.ProductCode,
@@ -400,6 +529,7 @@ public sealed class PackagePublishService(
             DependenciesJson = inst.Dependencies is not null
                 ? JsonSerializer.Serialize(inst.Dependencies, WinGetJsonSerializer.Options)
                 : null,
+            Authenticode = authenticode,
             ScanStatus = ScanStatus.Skipped,
         };
 
@@ -469,4 +599,16 @@ public sealed class PackagePublishService(
 
         sb.Append(value.Trim());
     }
+
+    private sealed record PublishActorContext(
+        Guid? ActorUserId,
+        bool PublishImmediately,
+        bool CanPublishDirectly,
+        IReadOnlyDictionary<string, BlobAnalysisResponse>? PrecomputedAnalyses);
+
+    private sealed record PreparedInstallersResult(
+        List<InstallerManifest> CanonicalInstallers,
+        List<Installer> Entities,
+        List<string> ReferencedBlobs,
+        string? ExtractedIconSha);
 }

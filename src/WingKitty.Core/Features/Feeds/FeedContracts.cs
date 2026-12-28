@@ -17,7 +17,9 @@ public sealed record FeedSummaryDto(
     int PackageCount,
     int PublishedVersionCount,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    bool IsImmutable = false,
+    string[]? AllowedAuthenticodeThumbprints = null);
 
 public sealed record CreateFeedCommand(
     string Slug,
@@ -29,7 +31,9 @@ public sealed record CreateFeedCommand(
     bool AllowAnonymousCatalog,
     bool RequireAuthenticode,
     bool RequireFourEyesApproval,
-    string[]? AllowedCidrs);
+    string[]? AllowedCidrs,
+    bool IsImmutable = false,
+    string[]? AllowedAuthenticodeThumbprints = null);
 
 public sealed record UpdateFeedCommand(
     string DisplayName,
@@ -39,7 +43,9 @@ public sealed record UpdateFeedCommand(
     bool AllowAnonymousCatalog,
     bool RequireAuthenticode,
     bool RequireFourEyesApproval,
-    string[]? AllowedCidrs);
+    string[]? AllowedCidrs,
+    bool IsImmutable = false,
+    string[]? AllowedAuthenticodeThumbprints = null);
 
 public sealed record FeedTokenDto(
     Guid Id,

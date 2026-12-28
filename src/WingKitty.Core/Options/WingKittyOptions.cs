@@ -13,6 +13,7 @@ public sealed class WingKittyOptions
     public NetworkOptions Network { get; set; } = new();
     public AuthOptions Auth { get; set; } = new();
     public ObservabilityOptions Observability { get; set; } = new();
+    public NotificationsOptions Notifications { get; set; } = new();
 }
 
 public sealed class DatabaseOptions
@@ -31,6 +32,7 @@ public sealed class StorageOptions
     public int SignedUrlTtlMinutes { get; set; } = 15;
     public int UploadSessionTtlHours { get; set; } = 24;
     public long MaxChunkSizeBytes { get; set; } = 128L * 1024 * 1024;
+    public long MaxTotalUploadBytes { get; set; } = 10L * 1024 * 1024 * 1024;
     public S3StorageOptions S3 { get; set; } = new();
 }
 
@@ -100,4 +102,16 @@ public sealed class SentryOptions
     public string? Environment { get; set; }
     public double TracesSampleRate { get; set; } = 0.2;
     public bool SendDefaultPii { get; set; }
+}
+
+public sealed class NotificationsOptions
+{
+    public int HttpTimeoutSeconds { get; set; } = 10;
+    public int MaxRetries { get; set; } = 3;
+
+    /// <summary>
+    /// Allows outbound notification webhooks and SMTP relays to target private RFC1918/loopback addresses.
+    /// Defaults to <see langword="false"/> to protect against SSRF (enable explicitly for internal receivers).
+    /// </summary>
+    public bool AllowPrivateNetworkWebhooks { get; set; }
 }

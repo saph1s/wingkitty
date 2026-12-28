@@ -5,6 +5,8 @@ using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Storage;
+using WingKitty.Protocol;
+using WingKitty.Protocol.Models;
 
 namespace WingKitty.Core.Features.Packages;
 
@@ -25,13 +27,15 @@ public sealed class PackageLifecycleService(
             throw new ArgumentException($"Unknown target status '{targetStatus}'.");
 
         var trimmedId = command.PackageIdentifier.Trim();
+        var trimmedVersion = command.Version.Trim();
         var entity = await db.PackageVersions
                          .Include(v => v.Package)
+                         .Include(v => v.Installers)
                          .OrderBy(v => v.Id)
                          .FirstOrDefaultAsync(
                              v => v.Package.FeedId == feed.Id &&
                                   v.Package.PackageIdentifier == trimmedId &&
-                                  v.Version == command.Version,
+                                  v.Version == trimmedVersion,
                              cancellationToken)
                      ?? throw new KeyNotFoundException(
                          $"Package version '{command.PackageIdentifier}@{command.Version}' was not found.");
@@ -50,58 +54,7 @@ public sealed class PackageLifecycleService(
         }
 
         var now = timeProvider.GetUtcNow();
-
-        if (targetStatus == PackageVersionStatus.Published)
-        {
-            if (feed.RequireFourEyesApproval && entity.CreatedByUserId == command.ActorUserId)
-            {
-                throw new InvalidOperationException(
-                    "4-Eyes approval policy requires a different reviewer than the publisher.");
-            }
-
-            entity.Status = PackageVersionStatus.Published;
-            entity.QuarantineReason = null;
-            entity.PublishedAt ??= now;
-
-            db.VersionApprovals.Add(new VersionApproval
-            {
-                PackageVersionId = entity.Id,
-                ReviewerUserId = command.ActorUserId,
-                Decision = ApprovalDecision.Approved,
-                Comment = command.Comment?.Trim(),
-                CreatedAt = now,
-            });
-        }
-        else if (targetStatus == PackageVersionStatus.Quarantined)
-        {
-            if (string.IsNullOrWhiteSpace(command.Comment))
-                throw new ArgumentException("A reason is required when quarantining a package version.");
-
-            entity.Status = PackageVersionStatus.Quarantined;
-            entity.QuarantineReason = command.Comment.Trim();
-
-            db.VersionApprovals.Add(new VersionApproval
-            {
-                PackageVersionId = entity.Id,
-                ReviewerUserId = command.ActorUserId,
-                Decision = ApprovalDecision.Quarantined,
-                Comment = command.Comment.Trim(),
-                CreatedAt = now,
-            });
-        }
-        else
-        {
-            if (entity.Status == PackageVersionStatus.Published &&
-                targetStatus is PackageVersionStatus.Draft or PackageVersionStatus.PendingApproval)
-            {
-                throw new InvalidOperationException(
-                    "Published versions cannot revert to Draft or PendingApproval. Quarantine the version instead.");
-            }
-
-            entity.Status = targetStatus;
-            if (entity.QuarantineReason is not null)
-                entity.QuarantineReason = null;
-        }
+        ApplyStatusTransition(feed, entity, command, targetStatus, now);
 
         entity.Package.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
@@ -118,6 +71,7 @@ public sealed class PackageLifecycleService(
         CancellationToken cancellationToken = default)
     {
         var trimmedId = packageIdentifier.Trim();
+        var trimmedVersion = version.Trim();
         var entity = await db.PackageVersions
                          .Include(v => v.Package)
                          .Include(v => v.Installers)
@@ -125,13 +79,20 @@ public sealed class PackageLifecycleService(
                          .FirstOrDefaultAsync(
                              v => v.Package.FeedId == feed.Id &&
                                   v.Package.PackageIdentifier == trimmedId &&
-                                  v.Version == version,
+                                  v.Version == trimmedVersion,
                              cancellationToken)
                      ?? throw new KeyNotFoundException(
                          $"Package version '{packageIdentifier}@{version}' was not found.");
 
         if (entity.IsPinned)
-            throw new InvalidOperationException($"Version '{version}' is pinned and cannot be deleted until unpinned.");
+            throw new InvalidOperationException(
+                $"Version '{trimmedVersion}' is pinned and cannot be deleted until unpinned.");
+
+        if (feed.IsImmutable && WasEverPublished(entity))
+        {
+            throw new InvalidOperationException(
+                $"Feed '{feed.Slug}' is immutable. Published version '{trimmedVersion}' cannot be deleted; quarantine it instead.");
+        }
 
         var blobHashes = entity.Installers
             .Where(i => !string.IsNullOrWhiteSpace(i.BlobSha256))
@@ -147,8 +108,7 @@ public sealed class PackageLifecycleService(
         db.PackageVersions.Remove(entity);
         await db.SaveChangesAsync(cancellationToken);
 
-        foreach (var sha in blobHashes)
-            await blobRegistry.DecrementRefCountAsync(sha, cancellationToken);
+        await blobRegistry.DecrementRefCountsAsync(blobHashes, cancellationToken);
 
         if (tx is not null)
             await tx.CommitAsync(cancellationToken);
@@ -163,25 +123,46 @@ public sealed class PackageLifecycleService(
     {
         var trimmedId = packageIdentifier.Trim();
         var pkg = await db.Packages
-                      .Include(p => p.Versions)
-                      .ThenInclude(v => v.Installers)
                       .OrderBy(p => p.Id)
                       .FirstOrDefaultAsync(
                           p => p.FeedId == feed.Id && p.PackageIdentifier == trimmedId,
                           cancellationToken)
                   ?? throw new KeyNotFoundException($"Package '{packageIdentifier}' was not found.");
 
-        if (pkg.Versions.Any(v => v.IsPinned))
+        var hasPinned = await db.PackageVersions
+            .AsNoTracking()
+            .AnyAsync(v => v.PackageId == pkg.Id && v.IsPinned, cancellationToken);
+        if (hasPinned)
         {
             throw new InvalidOperationException(
                 $"Package '{pkg.PackageIdentifier}' contains pinned version(s) and cannot be deleted.");
         }
 
-        var blobHashes = pkg.Versions
-            .SelectMany(v => v.Installers)
-            .Where(i => !string.IsNullOrWhiteSpace(i.BlobSha256))
+        if (feed.IsImmutable)
+        {
+            var hasEverPublished = await db.PackageVersions
+                .AsNoTracking()
+                .AnyAsync(
+                    v => v.PackageId == pkg.Id &&
+                         (v.PublishedAt != null ||
+                          v.Status == PackageVersionStatus.Published ||
+                          v.Status == PackageVersionStatus.Quarantined),
+                    cancellationToken);
+            if (hasEverPublished)
+            {
+                throw new InvalidOperationException(
+                    $"Feed '{feed.Slug}' is immutable. Packages with published versions cannot be deleted; quarantine them instead.");
+            }
+        }
+
+        var blobHashes = await db.Installers
+            .AsNoTracking()
+            .Where(i => i.PackageVersion.PackageId == pkg.Id && i.BlobSha256 != null)
             .Select(i => i.BlobSha256!)
-            .ToArray();
+            .ToListAsync(cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(pkg.IconBlobSha256))
+            blobHashes.Add(pkg.IconBlobSha256);
 
         var pkgId = pkg.PackageIdentifier;
         var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
@@ -192,14 +173,191 @@ public sealed class PackageLifecycleService(
         db.Packages.Remove(pkg);
         await db.SaveChangesAsync(cancellationToken);
 
-        foreach (var sha in blobHashes)
-            await blobRegistry.DecrementRefCountAsync(sha, cancellationToken);
+        await blobRegistry.DecrementRefCountsAsync(blobHashes, cancellationToken);
 
         if (tx is not null)
             await tx.CommitAsync(cancellationToken);
 
         await InvalidateCachesAsync(feed.Slug, pkgId, cancellationToken);
     }
+
+    public async Task<PackageVersionDetailDto> RejectVersionAsync(
+        Feed feed,
+        string packageIdentifier,
+        string version,
+        string comment,
+        Guid reviewerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(comment))
+            throw new ArgumentException("A rejection reason comment is required.");
+
+        var trimmedId = packageIdentifier.Trim();
+        var trimmedVersion = version.Trim();
+        var entity = await db.PackageVersions
+                         .Include(v => v.Package)
+                         .OrderBy(v => v.Id)
+                         .FirstOrDefaultAsync(
+                             v => v.Package.FeedId == feed.Id &&
+                                  v.Package.PackageIdentifier == trimmedId &&
+                                  v.Version == trimmedVersion,
+                             cancellationToken)
+                     ?? throw new KeyNotFoundException(
+                         $"Package version '{packageIdentifier}@{version}' was not found.");
+
+        if (entity.Status != PackageVersionStatus.PendingApproval)
+        {
+            throw new InvalidOperationException(
+                $"Only PendingApproval versions can be rejected. Current status is '{entity.Status}'.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        entity.Status = PackageVersionStatus.Draft;
+        entity.Package.UpdatedAt = now;
+
+        db.VersionApprovals.Add(new VersionApproval
+        {
+            PackageVersionId = entity.Id,
+            ReviewerUserId = reviewerUserId,
+            Decision = ApprovalDecision.Rejected,
+            Comment = comment.Trim(),
+            CreatedAt = now,
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        await InvalidateCachesAsync(feed.Slug, entity.Package.PackageIdentifier, cancellationToken);
+
+        return (await queryService.GetVersionDetailAsync(
+            feed.Id, entity.Package.PackageIdentifier, entity.Version, includeUnpublished: true, cancellationToken))!;
+    }
+
+    public async Task<PackageVersionDetailDto> SetVersionPinnedAsync(
+        Feed feed,
+        string packageIdentifier,
+        string version,
+        bool isPinned,
+        CancellationToken cancellationToken = default)
+    {
+        var trimmedId = packageIdentifier.Trim();
+        var trimmedVersion = version.Trim();
+        var entity = await db.PackageVersions
+                         .Include(v => v.Package)
+                         .OrderBy(v => v.Id)
+                         .FirstOrDefaultAsync(
+                             v => v.Package.FeedId == feed.Id &&
+                                  v.Package.PackageIdentifier == trimmedId &&
+                                  v.Version == trimmedVersion,
+                             cancellationToken)
+                     ?? throw new KeyNotFoundException(
+                         $"Package version '{packageIdentifier}@{version}' was not found.");
+
+        entity.IsPinned = isPinned;
+        entity.Package.UpdatedAt = timeProvider.GetUtcNow();
+        await db.SaveChangesAsync(cancellationToken);
+
+        return (await queryService.GetVersionDetailAsync(
+            feed.Id, entity.Package.PackageIdentifier, entity.Version, includeUnpublished: true, cancellationToken))!;
+    }
+
+    private void ApplyStatusTransition(
+        Feed feed,
+        PackageVersion entity,
+        ChangeVersionStatusCommand command,
+        PackageVersionStatus targetStatus,
+        DateTimeOffset now)
+    {
+        if (targetStatus == PackageVersionStatus.Published)
+        {
+            TransitionToPublished(feed, entity, command, now);
+            return;
+        }
+
+        if (targetStatus == PackageVersionStatus.Quarantined)
+        {
+            TransitionToQuarantined(entity, command, now);
+            return;
+        }
+
+        var cannotRevert = entity.Status == PackageVersionStatus.Published ||
+                           (feed.IsImmutable && WasEverPublished(entity));
+        if (cannotRevert && targetStatus is PackageVersionStatus.Draft or PackageVersionStatus.PendingApproval)
+        {
+            throw new InvalidOperationException(
+                "Published versions cannot revert to Draft or PendingApproval. Quarantine the version instead.");
+        }
+
+        entity.Status = targetStatus;
+        entity.QuarantineReason = null;
+    }
+
+    private void TransitionToPublished(
+        Feed feed,
+        PackageVersion entity,
+        ChangeVersionStatusCommand command,
+        DateTimeOffset now)
+    {
+        if (feed.RequireFourEyesApproval && entity.CreatedByUserId == command.ActorUserId)
+        {
+            throw new InvalidOperationException(
+                "4-Eyes approval policy requires a different reviewer than the publisher.");
+        }
+
+        foreach (var inst in entity.Installers)
+        {
+            AuthenticodePolicyValidator.ValidateForFeed(
+                feed, inst.BlobSha256, inst.Authenticode, inst.InstallerIdentifier, now);
+        }
+
+        entity.Status = PackageVersionStatus.Published;
+        entity.QuarantineReason = null;
+        entity.PublishedAt ??= now;
+        SyncPackageCatalogMetadata(entity);
+
+        db.VersionApprovals.Add(new VersionApproval
+        {
+            PackageVersionId = entity.Id,
+            ReviewerUserId = command.ActorUserId,
+            Decision = ApprovalDecision.Approved,
+            Comment = command.Comment?.Trim(),
+            CreatedAt = now,
+        });
+    }
+
+    private static void SyncPackageCatalogMetadata(PackageVersion entity)
+    {
+        // Sync live Package catalog display metadata once a version becomes Published.
+        var manifest = WinGetJsonSerializer.Deserialize<ManifestVersion>(entity.ManifestJson);
+        if (!string.IsNullOrWhiteSpace(manifest?.DefaultLocale.PackageName))
+            entity.Package.DefaultName = manifest.DefaultLocale.PackageName.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest?.DefaultLocale.Publisher))
+            entity.Package.DefaultPublisher = manifest.DefaultLocale.Publisher.Trim();
+    }
+
+    private void TransitionToQuarantined(
+        PackageVersion entity,
+        ChangeVersionStatusCommand command,
+        DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(command.Comment))
+            throw new ArgumentException("A reason is required when quarantining a package version.");
+
+        var trimmedReason = command.Comment.Trim();
+        entity.Status = PackageVersionStatus.Quarantined;
+        entity.QuarantineReason = trimmedReason;
+
+        db.VersionApprovals.Add(new VersionApproval
+        {
+            PackageVersionId = entity.Id,
+            ReviewerUserId = command.ActorUserId,
+            Decision = ApprovalDecision.Quarantined,
+            Comment = trimmedReason,
+            CreatedAt = now,
+        });
+    }
+
+    private static bool WasEverPublished(PackageVersion entity) =>
+        entity.PublishedAt.HasValue ||
+        entity.Status is PackageVersionStatus.Published or PackageVersionStatus.Quarantined;
 
     private async Task InvalidateCachesAsync(string feedSlug, string packageId, CancellationToken cancellationToken)
     {

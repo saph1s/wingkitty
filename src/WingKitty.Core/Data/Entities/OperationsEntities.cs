@@ -49,6 +49,7 @@ public sealed class ProfileItem
 public sealed class AuditEvent
 {
     public Guid Id { get; set; } = Guid.CreateVersion7();
+    public long SequenceNumber { get; set; }
     public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
     public Guid? ActorUserId { get; set; }
     public string? ActorName { get; set; }
@@ -59,6 +60,19 @@ public sealed class AuditEvent
     public string? SourceIp { get; set; }
     public string? PreviousHashSha512 { get; set; }
     public string? EntryHashSha512 { get; set; }
+}
+
+public sealed class AuditCheckpoint
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid? FromEventId { get; set; }
+    public Guid ToEventId { get; set; }
+    public int EventCount { get; set; }
+    public required string HeadHashSha512 { get; set; }
+    public required string SigningKeyId { get; set; }
+    public required string Algorithm { get; set; }
+    public required string SignatureBase64 { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class SigningKey
@@ -85,6 +99,7 @@ public sealed class Webhook
     public bool Enabled { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
+    public Feed? Feed { get; set; }
     public ICollection<WebhookDelivery> Deliveries { get; set; } = [];
 }
 
