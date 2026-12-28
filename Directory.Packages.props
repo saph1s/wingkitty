@@ -11,6 +11,7 @@
     <PackageVersion Include="Microsoft.AspNetCore.DataProtection.Extensions" Version="11.0.0"/>
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.0"/>
     <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.0.1"/>
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.0"/>
     <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.0"/>
     <PackageVersion Include="Scalar.AspNetCore" Version="3.4.1"/>
 
@@ -27,7 +28,9 @@
     <!-- Protocol, Analyzers & Cryptography -->
     <PackageVersion Include="YamlDotNet" Version="18.1.2"/>
     <PackageVersion Include="PeNet" Version="6.1.3"/>
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1"/>
     <PackageVersion Include="Konscious.Security.Cryptography.Argon2" Version="1.3.1"/>
+    <PackageVersion Include="MailKit" Version="5.2.0"/>
 
     <!-- Logging, Health & Observability (NLog 6 + OpenTelemetry + Sentry) -->
     <PackageVersion Include="NLog.Web.AspNetCore" Version="6.3.0"/>
