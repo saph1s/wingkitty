@@ -6,6 +6,10 @@ export type CompletedUpload = components["schemas"]["CompleteUploadResult"];
 
 const props = defineProps<{
   feedId: string;
+  title?: string;
+  hint?: string;
+  accept?: string;
+  buttonLabel?: string;
 }>();
 
 const emit = defineEmits<{
@@ -240,6 +244,7 @@ async function copyHash(value: string) {
     <input
       ref="fileInput"
       type="file"
+      :accept="props.accept"
       class="sr-only"
       :disabled="isDisabled"
       @change="onFileSelected"
@@ -272,10 +277,10 @@ async function copyHash(value: string) {
           </span>
           <div>
             <div class="text-sm font-medium text-highlighted">
-              {{ t("publish.dropTitle") }}
+              {{ props.title || t("publish.dropTitle") }}
             </div>
             <div class="mt-0.5 text-xs text-muted">
-              {{ t("publish.dropHint") }}
+              {{ props.hint || t("publish.dropHint") }}
             </div>
           </div>
         </div>
@@ -289,7 +294,7 @@ async function copyHash(value: string) {
           :disabled="isDisabled"
           @click.stop="openPicker"
         >
-          {{ t("common.upload") }}
+          {{ props.buttonLabel || t("common.upload") }}
         </UButton>
       </div>
     </div>

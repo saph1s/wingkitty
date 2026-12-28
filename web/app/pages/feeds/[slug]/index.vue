@@ -11,6 +11,7 @@ import type { components } from "~/api/schema";
 import { useAuthStore } from "~/stores/auth";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
+type VirtualFeedMember = components["schemas"]["VirtualFeedMemberDto"];
 type PackageListItem = components["schemas"]["PackageListItemDto"];
 type FeedToken = components["schemas"]["FeedTokenDto"];
 type FeedAuthMode = components["schemas"]["FeedAuthMode"];
@@ -46,8 +47,18 @@ const connectToken = ref<string | undefined>(undefined);
 
 const issueTokenOpen = ref(false);
 const newTokenName = ref("");
+const newTokenScopes = ref<string[]>(["feed:read"]);
 const issuingToken = ref(false);
 const issueTokenError = ref<string | null>(null);
+
+const allFeeds = ref<FeedSummary[]>([]);
+const virtualMembers = ref<VirtualFeedMember[]>([]);
+const memberSlugs = ref<string[]>([]);
+const addMemberSlug = ref("");
+const loadingMembers = ref(false);
+const savingMembers = ref(false);
+const membersError = ref<string | null>(null);
+const tokenScopeOptions = ["feed:read", "feed:push", "feed:promote"];
 
 const rotateTarget = ref<FeedToken | null>(null);
 const rotateGraceHours = ref(72);
@@ -71,7 +82,9 @@ const settingsForm = reactive({
   allowAnonymousCatalog: false,
   requireAuthenticode: false,
   requireFourEyesApproval: false,
+  isImmutable: false,
   allowedCidrsText: "",
+  allowedThumbprintsText: "",
 });
 
 const authModeOptions: FeedAuthMode[] = [
@@ -116,6 +129,13 @@ const tabs = computed(() => {
       icon: "i-lucide-package",
     },
   ];
+  if (feed.value?.feedType === "Virtual") {
+    items.push({
+      label: t("feeds.membersTab"),
+      value: "members",
+      icon: "i-lucide-git-merge",
+    });
+  }
   if (canManageTokens.value) {
     items.push({
       label: t("feeds.tokensTab"),
@@ -132,6 +152,20 @@ const tabs = computed(() => {
   }
   return items;
 });
+
+const availableMemberOptions = computed(() =>
+  allFeeds.value
+    .filter(
+      (f) =>
+        f.feedType !== "Virtual" &&
+        f.slug !== feedSlug.value &&
+        !memberSlugs.value.includes(f.slug),
+    )
+    .map((f) => ({
+      label: `${f.displayName} (${f.slug})`,
+      value: f.slug,
+    })),
+);
 
 const packageColumns = computed<TableColumn<PackageListItem>[]>(() => [
   { accessorKey: "defaultName", header: t("feeds.colPackage") },
@@ -229,6 +263,7 @@ watch(feedSlug, () => {
 
 watch(activeTab, (tab) => {
   if (tab === "tokens") void loadTokens();
+  if (tab === "members") void loadVirtualMembers();
 });
 
 watch(page, () => {
@@ -254,7 +289,11 @@ async function loadFeed() {
     settingsForm.allowAnonymousCatalog = data.allowAnonymousCatalog;
     settingsForm.requireAuthenticode = data.requireAuthenticode;
     settingsForm.requireFourEyesApproval = data.requireFourEyesApproval;
+    settingsForm.isImmutable = Boolean(data.isImmutable);
     settingsForm.allowedCidrsText = (data.allowedCidrs ?? []).join("\n");
+    settingsForm.allowedThumbprintsText = (
+      data.allowedAuthenticodeThumbprints ?? []
+    ).join("\n");
     void loadFeedPermissions(data.id);
   } finally {
     loadingFeed.value = false;
@@ -331,7 +370,17 @@ async function loadTokens() {
 function openIssueTokenModal() {
   issueTokenError.value = null;
   newTokenName.value = "";
+  newTokenScopes.value = ["feed:read"];
   issueTokenOpen.value = true;
+}
+
+function toggleTokenScope(scope: string) {
+  const idx = newTokenScopes.value.indexOf(scope);
+  if (idx >= 0) {
+    if (newTokenScopes.value.length > 1) newTokenScopes.value.splice(idx, 1);
+  } else {
+    newTokenScopes.value.push(scope);
+  }
 }
 
 async function handleIssueToken() {
@@ -342,7 +391,10 @@ async function handleIssueToken() {
       "/api/v1/feeds/{feedSlug}/tokens",
       {
         params: { path: { feedSlug: feedSlug.value } },
-        body: { name: newTokenName.value.trim() },
+        body: {
+          name: newTokenName.value.trim(),
+          scopes: [...newTokenScopes.value],
+        },
       },
     );
     if (error || !data) {
@@ -428,11 +480,86 @@ async function confirmRevokeToken() {
   }
 }
 
+async function loadVirtualMembers() {
+  loadingMembers.value = true;
+  membersError.value = null;
+  try {
+    const [membersRes, feedsRes] = await Promise.all([
+      apiClient.GET("/api/v1/feeds/{feedSlug}/members", {
+        params: { path: { feedSlug: feedSlug.value } },
+      }),
+      apiClient.GET("/api/v1/feeds"),
+    ]);
+    if (membersRes.error) {
+      membersError.value = formatApiError(membersRes.error);
+      return;
+    }
+    virtualMembers.value = membersRes.data ?? [];
+    memberSlugs.value = virtualMembers.value.map((m) => m.targetFeedSlug);
+    allFeeds.value = feedsRes.data ?? [];
+  } finally {
+    loadingMembers.value = false;
+  }
+}
+
+function addVirtualMember() {
+  if (!addMemberSlug.value || memberSlugs.value.includes(addMemberSlug.value)) {
+    return;
+  }
+  memberSlugs.value.push(addMemberSlug.value);
+  addMemberSlug.value = "";
+}
+
+function moveVirtualMember(index: number, delta: number) {
+  const target = index + delta;
+  if (target < 0 || target >= memberSlugs.value.length) return;
+  const copy = [...memberSlugs.value];
+  const [moved] = copy.splice(index, 1);
+  copy.splice(target, 0, moved!);
+  memberSlugs.value = copy;
+}
+
+function removeVirtualMember(slug: string) {
+  memberSlugs.value = memberSlugs.value.filter((s) => s !== slug);
+}
+
+async function saveVirtualMembers() {
+  savingMembers.value = true;
+  membersError.value = null;
+  try {
+    const { data, error } = await apiClient.PUT(
+      "/api/v1/feeds/{feedSlug}/members",
+      {
+        params: { path: { feedSlug: feedSlug.value } },
+        body: { targetFeedSlugs: memberSlugs.value },
+      },
+    );
+    if (error || !data) {
+      membersError.value = formatApiError(error);
+      return;
+    }
+    virtualMembers.value = data;
+    memberSlugs.value = data.map((m) => m.targetFeedSlug);
+    toast.add({
+      title: t("feeds.membersSaved"),
+      icon: "i-lucide-check",
+      color: "success",
+    });
+    await loadPackages();
+  } finally {
+    savingMembers.value = false;
+  }
+}
+
 async function handleSaveSettings() {
   savingSettings.value = true;
   errorMsg.value = null;
   try {
     const cidrs = settingsForm.allowedCidrsText
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const thumbprints = settingsForm.allowedThumbprintsText
       .split(/[\n,]/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -447,7 +574,9 @@ async function handleSaveSettings() {
         allowAnonymousCatalog: settingsForm.allowAnonymousCatalog,
         requireAuthenticode: settingsForm.requireAuthenticode,
         requireFourEyesApproval: settingsForm.requireFourEyesApproval,
+        isImmutable: settingsForm.isImmutable,
         allowedCidrs: cidrs,
+        allowedAuthenticodeThumbprints: thumbprints,
       },
     });
     if (error || !data) {
@@ -566,8 +695,10 @@ async function copyRawToken() {
               <span>/s/{{ feedSlug }}/api</span>
               <span class="text-dimmed">·</span>
               <span>{{ feed.authMode }}</span>
-              <span class="text-dimmed">·</span>
-              <span>{{ feed.deliveryMode }}</span>
+              <template v-if="feed.feedType !== 'Virtual'">
+                <span class="text-dimmed">·</span>
+                <span>{{ feed.deliveryMode }}</span>
+              </template>
             </div>
           </template>
         </UDashboardToolbar>
@@ -724,6 +855,120 @@ async function copyRawToken() {
                   size="sm"
                 />
               </div>
+            </div>
+
+            <!-- Virtual Feed Members Tab -->
+            <div
+              v-else-if="activeTab === 'members'"
+              key="members"
+              class="max-w-3xl space-y-4"
+            >
+              <UAlert
+                v-if="membersError"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-circle-alert"
+                :description="membersError"
+              />
+
+              <UCard
+                :title="t('feeds.membersTitle')"
+                :description="t('feeds.membersDesc')"
+              >
+                <div v-if="loadingMembers" class="space-y-3" aria-busy="true">
+                  <USkeleton v-for="i in 3" :key="i" class="h-12 w-full" />
+                </div>
+
+                <div v-else class="space-y-4">
+                  <div
+                    v-if="canManageFeed"
+                    class="flex flex-wrap items-center gap-2"
+                  >
+                    <USelect
+                      v-model="addMemberSlug"
+                      :items="availableMemberOptions"
+                      value-key="value"
+                      :placeholder="t('feeds.selectTargetFeed')"
+                      :disabled="availableMemberOptions.length === 0"
+                      class="flex-1"
+                    />
+                    <UButton
+                      size="sm"
+                      variant="soft"
+                      icon="i-lucide-plus"
+                      :disabled="!addMemberSlug"
+                      @click="addVirtualMember"
+                    >
+                      {{ t("feeds.addMember") }}
+                    </UButton>
+                  </div>
+
+                  <UEmpty
+                    v-if="memberSlugs.length === 0"
+                    variant="naked"
+                    icon="i-lucide-git-merge"
+                    :title="t('feeds.noMembers')"
+                    class="py-8"
+                  />
+
+                  <div v-else class="space-y-2">
+                    <div
+                      v-for="(slug, idx) in memberSlugs"
+                      :key="slug"
+                      class="flex items-center justify-between gap-3 rounded-lg border border-default bg-muted/40 px-3 py-2.5"
+                    >
+                      <div class="flex items-center gap-3">
+                        <span
+                          class="flex size-6 items-center justify-center rounded bg-accented font-mono text-xs font-medium text-primary tabular-nums"
+                        >
+                          {{ idx + 1 }}
+                        </span>
+                        <span class="font-mono text-sm text-highlighted">
+                          {{ slug }}
+                        </span>
+                      </div>
+
+                      <div v-if="canManageFeed" class="flex items-center gap-1">
+                        <UButton
+                          size="xs"
+                          variant="ghost"
+                          color="neutral"
+                          icon="i-lucide-arrow-up"
+                          :aria-label="t('feeds.moveMemberUp')"
+                          :disabled="idx === 0"
+                          @click="moveVirtualMember(idx, -1)"
+                        />
+                        <UButton
+                          size="xs"
+                          variant="ghost"
+                          color="neutral"
+                          icon="i-lucide-arrow-down"
+                          :aria-label="t('feeds.moveMemberDown')"
+                          :disabled="idx === memberSlugs.length - 1"
+                          @click="moveVirtualMember(idx, 1)"
+                        />
+                        <UButton
+                          size="xs"
+                          color="error"
+                          variant="ghost"
+                          icon="i-lucide-x"
+                          :aria-label="t('common.delete')"
+                          @click="removeVirtualMember(slug)"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="canManageFeed" class="flex justify-end pt-2">
+                    <UButton
+                      :loading="savingMembers"
+                      @click="saveVirtualMembers"
+                    >
+                      {{ t("common.save") }}
+                    </UButton>
+                  </div>
+                </div>
+              </UCard>
             </div>
 
             <!-- Tokens Tab -->
@@ -929,7 +1174,12 @@ async function copyRawToken() {
                     />
                   </UFormField>
 
-                  <div class="grid gap-4 sm:grid-cols-2">
+                  <div
+                    class="grid gap-4"
+                    :class="
+                      feed?.feedType === 'Virtual' ? '' : 'sm:grid-cols-2'
+                    "
+                  >
                     <UFormField :label="t('feeds.authMode')">
                       <USelect
                         v-model="settingsForm.authMode"
@@ -938,7 +1188,10 @@ async function copyRawToken() {
                       />
                     </UFormField>
 
-                    <UFormField :label="t('feeds.deliveryMode')">
+                    <UFormField
+                      v-if="feed?.feedType !== 'Virtual'"
+                      :label="t('feeds.deliveryMode')"
+                    >
                       <USelect
                         v-model="settingsForm.deliveryMode"
                         :items="deliveryModeOptions"
@@ -954,15 +1207,42 @@ async function copyRawToken() {
                       v-model="settingsForm.allowAnonymousCatalog"
                       :label="t('feeds.allowAnonymousCatalog')"
                     />
-                    <USwitch
-                      v-model="settingsForm.requireFourEyesApproval"
-                      :label="t('feeds.requireFourEyes')"
-                    />
-                    <USwitch
-                      v-model="settingsForm.requireAuthenticode"
-                      :label="t('feeds.requireAuthenticode')"
-                    />
+                    <template v-if="feed?.feedType !== 'Virtual'">
+                      <USwitch
+                        v-model="settingsForm.requireFourEyesApproval"
+                        :label="t('feeds.requireFourEyes')"
+                      />
+                      <USwitch
+                        v-model="settingsForm.requireAuthenticode"
+                        :label="t('feeds.requireAuthenticode')"
+                      />
+                      <USwitch
+                        v-model="settingsForm.isImmutable"
+                        :disabled="Boolean(feed?.isImmutable)"
+                        :label="t('feeds.isImmutable')"
+                        :description="
+                          feed?.isImmutable
+                            ? t('feeds.immutableLockedHint')
+                            : undefined
+                        "
+                      />
+                    </template>
                   </div>
+
+                  <UFormField
+                    v-if="
+                      feed?.feedType !== 'Virtual' &&
+                      settingsForm.requireAuthenticode
+                    "
+                    :label="t('feeds.allowedThumbprints')"
+                    :help="t('feeds.allowedThumbprintsHint')"
+                  >
+                    <UTextarea
+                      v-model="settingsForm.allowedThumbprintsText"
+                      :rows="3"
+                      class="w-full font-mono"
+                    />
+                  </UFormField>
 
                   <UFormField :label="t('feeds.allowedCidrs')">
                     <UTextarea
@@ -1027,6 +1307,27 @@ async function copyRawToken() {
                   autofocus
                   class="w-full"
                 />
+              </UFormField>
+
+              <UFormField :label="t('feeds.tokenScopes')">
+                <div class="flex flex-wrap gap-2">
+                  <UButton
+                    v-for="scope in tokenScopeOptions"
+                    :key="scope"
+                    type="button"
+                    size="xs"
+                    :variant="
+                      newTokenScopes.includes(scope) ? 'solid' : 'outline'
+                    "
+                    :color="
+                      newTokenScopes.includes(scope) ? 'primary' : 'neutral'
+                    "
+                    class="font-mono"
+                    @click="toggleTokenScope(scope)"
+                  >
+                    {{ scope }}
+                  </UButton>
+                </div>
               </UFormField>
             </form>
           </template>

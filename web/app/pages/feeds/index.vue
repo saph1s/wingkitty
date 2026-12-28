@@ -4,6 +4,7 @@ import type { components } from "~/api/schema";
 import { useAuthStore } from "~/stores/auth";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
+type FeedTopology = components["schemas"]["FeedTopologyDto"];
 type FeedType = components["schemas"]["FeedType"];
 type FeedAuthMode = components["schemas"]["FeedAuthMode"];
 type DeliveryMode = components["schemas"]["DeliveryMode"];
@@ -17,6 +18,7 @@ useHead(() => ({
 }));
 
 const feeds = ref<FeedSummary[]>([]);
+const topology = ref<FeedTopology | null>(null);
 const loading = ref(true);
 const errorMsg = ref<string | null>(null);
 
@@ -34,10 +36,18 @@ const form = reactive({
   allowAnonymousCatalog: false,
   requireAuthenticode: false,
   requireFourEyesApproval: false,
+  isImmutable: false,
   allowedCidrsText: "",
+  allowedThumbprintsText: "",
 });
 
-const feedTypeOptions: FeedType[] = ["Hosted", "Mirror", "Virtual"];
+const feedTypeOptions = computed<Array<{ label: string; value: FeedType }>>(
+  () => [
+    { label: t("feeds.typeHosted"), value: "Hosted" },
+    { label: t("feeds.typeMirror"), value: "Mirror" },
+    { label: t("feeds.typeVirtual"), value: "Virtual" },
+  ],
+);
 const authModeOptions: FeedAuthMode[] = [
   "UrlToken",
   "HeaderToken",
@@ -51,6 +61,27 @@ const deliveryModeOptions: DeliveryMode[] = [
   "CdnRedirect",
 ];
 
+function feedTypeLabel(type: FeedType) {
+  if (type === "Virtual") return t("feeds.typeVirtual");
+  if (type === "Mirror") return t("feeds.typeMirror");
+  return t("feeds.typeHosted");
+}
+
+function resetCreateForm() {
+  form.slug = "";
+  form.displayName = "";
+  form.description = "";
+  form.feedType = "Hosted";
+  form.authMode = "UrlToken";
+  form.deliveryMode = "Inherit";
+  form.allowAnonymousCatalog = false;
+  form.requireAuthenticode = false;
+  form.requireFourEyesApproval = false;
+  form.isImmutable = false;
+  form.allowedCidrsText = "";
+  form.allowedThumbprintsText = "";
+}
+
 onMounted(async () => {
   await auth.fetchSession();
   await loadFeeds();
@@ -60,12 +91,19 @@ async function loadFeeds() {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const { data, error } = await apiClient.GET("/api/v1/feeds");
-    if (error) {
-      errorMsg.value = formatApiError(error);
+    const [feedsRes, topoRes] = await Promise.all([
+      apiClient.GET("/api/v1/feeds"),
+      apiClient.GET("/api/v1/feeds/topology"),
+    ]);
+    if (!feedsRes.response.ok) {
+      errorMsg.value = formatApiError(
+        (feedsRes as { error?: unknown }).error,
+        t("feeds.loadFailed"),
+      );
       return;
     }
-    feeds.value = data ?? [];
+    feeds.value = feedsRes.data ?? [];
+    topology.value = topoRes.data ?? null;
   } finally {
     loading.value = false;
   }
@@ -73,6 +111,7 @@ async function loadFeeds() {
 
 function openCreateModal() {
   createError.value = null;
+  resetCreateForm();
   createOpen.value = true;
 }
 
@@ -80,10 +119,17 @@ async function handleCreateFeed() {
   creating.value = true;
   createError.value = null;
   try {
+    const isVirtual = form.feedType === "Virtual";
     const cidrs = form.allowedCidrsText
       .split(/[\n,]/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const thumbprints = isVirtual
+      ? []
+      : form.allowedThumbprintsText
+          .split(/[\n,]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
 
     const { error } = await apiClient.POST("/api/v1/feeds", {
       body: {
@@ -92,11 +138,16 @@ async function handleCreateFeed() {
         description: form.description.trim() || null,
         feedType: form.feedType,
         authMode: form.authMode,
-        deliveryMode: form.deliveryMode,
+        deliveryMode: isVirtual ? "Inherit" : form.deliveryMode,
         allowAnonymousCatalog: form.allowAnonymousCatalog,
-        requireAuthenticode: form.requireAuthenticode,
-        requireFourEyesApproval: form.requireFourEyesApproval,
+        requireAuthenticode: isVirtual ? false : form.requireAuthenticode,
+        requireFourEyesApproval: isVirtual
+          ? false
+          : form.requireFourEyesApproval,
+        isImmutable: isVirtual ? false : form.isImmutable,
         allowedCidrs: cidrs.length > 0 ? cidrs : null,
+        allowedAuthenticodeThumbprints:
+          thumbprints.length > 0 ? thumbprints : null,
       },
     });
 
@@ -106,10 +157,7 @@ async function handleCreateFeed() {
     }
 
     createOpen.value = false;
-    form.slug = "";
-    form.displayName = "";
-    form.description = "";
-    form.allowedCidrsText = "";
+    resetCreateForm();
     toast.add({
       title: t("feeds.feedCreated"),
       icon: "i-lucide-check",
@@ -248,7 +296,7 @@ async function handleCreateFeed() {
                       <span
                         class="shrink-0 rounded-md bg-accented px-2 py-0.5 font-mono text-xs text-toned"
                       >
-                        {{ feed.feedType }}
+                        {{ feedTypeLabel(feed.feedType) }}
                       </span>
                     </div>
 
@@ -263,8 +311,10 @@ async function handleCreateFeed() {
                       class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted"
                     >
                       <span class="font-mono">{{ feed.authMode }}</span>
-                      <span class="text-dimmed">·</span>
-                      <span class="font-mono">{{ feed.deliveryMode }}</span>
+                      <template v-if="feed.feedType !== 'Virtual'">
+                        <span class="text-dimmed">·</span>
+                        <span class="font-mono">{{ feed.deliveryMode }}</span>
+                      </template>
                       <template v-if="feed.allowAnonymousCatalog">
                         <span class="text-dimmed">·</span>
                         <StatusDot
@@ -284,6 +334,13 @@ async function handleCreateFeed() {
                         <StatusDot
                           tone="success"
                           :label="t('feeds.authenticodeTag')"
+                        />
+                      </template>
+                      <template v-if="feed.isImmutable">
+                        <span class="text-dimmed">·</span>
+                        <StatusDot
+                          tone="primary"
+                          :label="t('feeds.immutableTag')"
                         />
                       </template>
                     </div>
@@ -313,6 +370,14 @@ async function handleCreateFeed() {
               </UCard>
             </NuxtLink>
           </div>
+
+          <UCard
+            v-if="topology && topology.edges.length > 0"
+            :title="t('feeds.topologyTitle')"
+            :description="t('feeds.topologyDesc')"
+          >
+            <FeedTopologyGraph :topology="topology" />
+          </UCard>
         </div>
 
         <UModal
@@ -366,11 +431,19 @@ async function handleCreateFeed() {
                 />
               </UFormField>
 
-              <div class="grid gap-4 sm:grid-cols-3">
+              <div
+                class="grid gap-4"
+                :class="
+                  form.feedType === 'Virtual'
+                    ? 'sm:grid-cols-2'
+                    : 'sm:grid-cols-3'
+                "
+              >
                 <UFormField :label="t('feeds.feedType')">
                   <USelect
                     v-model="form.feedType"
                     :items="feedTypeOptions"
+                    value-key="value"
                     class="w-full"
                   />
                 </UFormField>
@@ -383,7 +456,10 @@ async function handleCreateFeed() {
                   />
                 </UFormField>
 
-                <UFormField :label="t('feeds.deliveryMode')">
+                <UFormField
+                  v-if="form.feedType !== 'Virtual'"
+                  :label="t('feeds.deliveryMode')"
+                >
                   <USelect
                     v-model="form.deliveryMode"
                     :items="deliveryModeOptions"
@@ -399,15 +475,33 @@ async function handleCreateFeed() {
                   v-model="form.allowAnonymousCatalog"
                   :label="t('feeds.allowAnonymousCatalog')"
                 />
-                <USwitch
-                  v-model="form.requireFourEyesApproval"
-                  :label="t('feeds.requireFourEyes')"
-                />
-                <USwitch
-                  v-model="form.requireAuthenticode"
-                  :label="t('feeds.requireAuthenticode')"
-                />
+                <template v-if="form.feedType !== 'Virtual'">
+                  <USwitch
+                    v-model="form.requireFourEyesApproval"
+                    :label="t('feeds.requireFourEyes')"
+                  />
+                  <USwitch
+                    v-model="form.requireAuthenticode"
+                    :label="t('feeds.requireAuthenticode')"
+                  />
+                  <USwitch
+                    v-model="form.isImmutable"
+                    :label="t('feeds.isImmutable')"
+                  />
+                </template>
               </div>
+
+              <UFormField
+                v-if="form.feedType !== 'Virtual' && form.requireAuthenticode"
+                :label="t('feeds.allowedThumbprints')"
+                :help="t('feeds.allowedThumbprintsHint')"
+              >
+                <UTextarea
+                  v-model="form.allowedThumbprintsText"
+                  :rows="2"
+                  class="w-full font-mono"
+                />
+              </UFormField>
 
               <UFormField :label="t('feeds.allowedCidrs')">
                 <UTextarea

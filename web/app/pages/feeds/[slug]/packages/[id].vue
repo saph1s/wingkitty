@@ -13,6 +13,7 @@ import { useAuthStore } from "~/stores/auth";
 type PackageDetail = components["schemas"]["PackageDetailDto"];
 type VersionDetail = components["schemas"]["PackageVersionDetailDto"];
 type InstallerDetail = components["schemas"]["InstallerDetailDto"];
+type FeedSummary = components["schemas"]["FeedSummaryDto"];
 
 const route = useRoute();
 const router = useRouter();
@@ -25,6 +26,7 @@ const packageId = computed(() =>
   decodeURIComponent(String(route.params.id ?? "")),
 );
 
+const feed = ref<FeedSummary | null>(null);
 const detail = ref<PackageDetail | null>(null);
 const packagePermissions = ref<string[]>([]);
 const selectedVersion = ref<string | null>(null);
@@ -39,6 +41,16 @@ const quarantineReason = ref("");
 const quarantineError = ref<string | null>(null);
 const deleteVersionOpen = ref(false);
 const mutating = ref(false);
+
+const promoteOpen = ref(false);
+const promoteTargetSlug = ref("");
+const promoteComment = ref("");
+const promoteError = ref<string | null>(null);
+const availableTargetFeeds = ref<FeedSummary[]>([]);
+
+const compareVersion = ref("");
+const compareManifestText = ref("");
+const loadingCompare = ref(false);
 
 useHead(() => ({
   title: detail.value?.defaultName ?? packageId.value,
@@ -67,6 +79,7 @@ const installerColumns = computed<TableColumn<InstallerDetail>[]>(() => [
   { accessorKey: "architecture", header: t("packages.architecture") },
   { accessorKey: "installerType", header: t("packages.installerType") },
   { accessorKey: "scope", header: t("packages.scope") },
+  { accessorKey: "authenticode", header: t("packages.authenticode") },
   {
     accessorKey: "sizeBytes",
     header: t("packages.size"),
@@ -76,6 +89,25 @@ const installerColumns = computed<TableColumn<InstallerDetail>[]>(() => [
   { accessorKey: "installerSha256", header: t("packages.sha256") },
 ]);
 
+const compareVersionItems = computed(() => {
+  const others = (detail.value?.versions ?? []).filter(
+    (v) => v.version !== selectedVersion.value,
+  );
+  return [
+    { label: t("packages.noCompare"), value: "__none__" },
+    ...others.map((v) => ({ label: `v${v.version}`, value: v.version })),
+  ];
+});
+
+const promoteFeedItems = computed(() =>
+  availableTargetFeeds.value
+    .filter((f) => f.feedType !== "Virtual" && f.slug !== feedSlug.value)
+    .map((f) => ({
+      label: `${f.displayName} (${f.slug})`,
+      value: f.slug,
+    })),
+);
+
 function statusTone(status: VersionDetail["status"] | null | undefined) {
   if (status === "Published") return "success";
   if (status === "Quarantined") return "error";
@@ -83,6 +115,13 @@ function statusTone(status: VersionDetail["status"] | null | undefined) {
   return "neutral";
 }
 
+const isVirtualFeed = computed(() => feed.value?.feedType === "Virtual");
+const canPromote = computed(
+  () =>
+    packagePermissions.value.includes("package.promote") ||
+    packagePermissions.value.includes("package.publish") ||
+    packagePermissions.value.includes("feed.manage"),
+);
 const canApprove = computed(
   () =>
     packagePermissions.value.includes("package.approve") ||
@@ -93,6 +132,11 @@ const canQuarantine = computed(() =>
 );
 const canDeletePackage = computed(() =>
   packagePermissions.value.includes("package.delete"),
+);
+const canPinVersion = computed(
+  () =>
+    packagePermissions.value.includes("package.publish") ||
+    packagePermissions.value.includes("feed.manage"),
 );
 
 function statusLabel(status: VersionDetail["status"] | null | undefined) {
@@ -133,21 +177,25 @@ async function loadPackage() {
   loading.value = true;
   errorMsg.value = null;
   try {
-    const { data, error } = await apiClient.GET(
-      "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}",
-      {
+    const [pkgRes, feedRes] = await Promise.all([
+      apiClient.GET("/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}", {
         params: {
           path: {
             feedSlug: feedSlug.value,
             packageIdentifier: packageId.value,
           },
         },
-      },
-    );
-    if (error || !data) {
-      errorMsg.value = formatApiError(error, t("packages.notFound"));
+      }),
+      apiClient.GET("/api/v1/feeds/{feedSlug}", {
+        params: { path: { feedSlug: feedSlug.value } },
+      }),
+    ]);
+    feed.value = feedRes.data ?? null;
+    if (pkgRes.error || !pkgRes.data) {
+      errorMsg.value = formatApiError(pkgRes.error, t("packages.notFound"));
       return;
     }
+    const data = pkgRes.data;
     detail.value = data;
     void loadPackagePermissions(data.feedId, data.packageIdentifier);
     const first = data.versions[0]?.version ?? null;
@@ -168,6 +216,8 @@ async function loadPackage() {
 
 async function loadVersion(version: string) {
   selectedVersion.value = version;
+  compareVersion.value = "__none__";
+  compareManifestText.value = "";
   loadingVersion.value = true;
   try {
     const { data, error } = await apiClient.GET(
@@ -308,6 +358,111 @@ async function confirmDeleteVersion() {
   }
 }
 
+async function openPromoteModal() {
+  promoteError.value = null;
+  promoteComment.value = "";
+  promoteOpen.value = true;
+  const { data } = await apiClient.GET("/api/v1/feeds");
+  availableTargetFeeds.value = data ?? [];
+  const first = promoteFeedItems.value[0]?.value ?? "";
+  promoteTargetSlug.value = first;
+}
+
+async function handlePromote() {
+  if (!selectedVersion.value || !promoteTargetSlug.value) return;
+  mutating.value = true;
+  promoteError.value = null;
+  try {
+    const { data, error } = await apiClient.POST(
+      "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}/promote",
+      {
+        params: {
+          path: {
+            feedSlug: feedSlug.value,
+            packageIdentifier: packageId.value,
+            version: selectedVersion.value,
+          },
+        },
+        body: {
+          targetFeedSlug: promoteTargetSlug.value,
+          comment: promoteComment.value.trim() || null,
+        },
+      },
+    );
+    if (error || !data) {
+      promoteError.value = formatApiError(error);
+      return;
+    }
+    promoteOpen.value = false;
+    toast.add({
+      title: t("packages.promotedToast", {
+        feed: promoteTargetSlug.value,
+        status: data.status,
+      }),
+      icon: "i-lucide-arrow-up-right",
+      color: "success",
+    });
+  } finally {
+    mutating.value = false;
+  }
+}
+
+async function togglePin() {
+  if (!versionDetail.value || !selectedVersion.value) return;
+  mutating.value = true;
+  errorMsg.value = null;
+  try {
+    const { data, error } = await apiClient.POST(
+      "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}/pin",
+      {
+        params: {
+          path: {
+            feedSlug: feedSlug.value,
+            packageIdentifier: packageId.value,
+            version: selectedVersion.value,
+          },
+        },
+        body: { isPinned: !versionDetail.value.isPinned },
+      },
+    );
+    if (error || !data) {
+      errorMsg.value = formatApiError(error);
+      return;
+    }
+    versionDetail.value = data;
+    await loadPackage();
+  } finally {
+    mutating.value = false;
+  }
+}
+
+watch(compareVersion, async (ver) => {
+  if (!ver || ver === "__none__") {
+    compareManifestText.value = "";
+    return;
+  }
+  loadingCompare.value = true;
+  try {
+    const { data } = await apiClient.GET(
+      "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}",
+      {
+        params: {
+          path: {
+            feedSlug: feedSlug.value,
+            packageIdentifier: packageId.value,
+            version: ver,
+          },
+        },
+      },
+    );
+    compareManifestText.value = data
+      ? JSON.stringify(data.manifest, null, 2)
+      : "";
+  } finally {
+    loadingCompare.value = false;
+  }
+});
+
 async function copyText(text: string, markCmd = false) {
   await navigator.clipboard.writeText(text);
   toast.add({
@@ -334,7 +489,34 @@ async function copyText(text: string, markCmd = false) {
             <UBreadcrumb :items="breadcrumbs" />
           </template>
 
-          <template v-if="auth.isAuthenticated && versionDetail" #right>
+          <template
+            v-if="auth.isAuthenticated && versionDetail && !isVirtualFeed"
+            #right
+          >
+            <UButton
+              v-if="versionDetail.status === 'Published' && canPromote"
+              size="sm"
+              variant="soft"
+              icon="i-lucide-arrow-up-right"
+              :disabled="mutating"
+              @click="openPromoteModal"
+            >
+              {{ t("packages.promote") }}
+            </UButton>
+            <UButton
+              v-if="canPinVersion"
+              size="sm"
+              variant="ghost"
+              color="neutral"
+              :icon="
+                versionDetail.isPinned ? 'i-lucide-pin-off' : 'i-lucide-pin'
+              "
+              :loading="mutating"
+              :aria-label="
+                versionDetail.isPinned ? t('packages.unpin') : t('packages.pin')
+              "
+              @click="togglePin"
+            />
             <UButton
               v-if="
                 versionDetail.status !== 'Published' &&
@@ -404,7 +586,7 @@ async function copyText(text: string, markCmd = false) {
             <div class="grid gap-6 lg:grid-cols-12">
               <UCard
                 :title="t('packages.versions')"
-                class="lg:col-span-3"
+                class="lg:col-span-3 lg:self-start"
                 :ui="{ body: 'p-3' }"
               >
                 <div class="space-y-2">
@@ -509,7 +691,7 @@ async function copyText(text: string, markCmd = false) {
               <!-- Versions Sidebar List -->
               <UCard
                 :title="t('packages.versions')"
-                class="lg:col-span-3"
+                class="lg:col-span-3 lg:self-start"
                 :ui="{ body: 'p-2' }"
               >
                 <div class="space-y-1">
@@ -527,9 +709,14 @@ async function copyText(text: string, markCmd = false) {
                   >
                     <div class="min-w-0">
                       <div
-                        class="truncate font-mono text-xs font-medium tabular-nums"
+                        class="flex items-center gap-1.5 truncate font-mono text-xs font-medium tabular-nums"
                       >
-                        {{ ver.version }}
+                        <span class="truncate">{{ ver.version }}</span>
+                        <UIcon
+                          v-if="ver.isPinned"
+                          name="i-lucide-pin"
+                          class="size-3 shrink-0 text-primary"
+                        />
                       </div>
                       <div
                         class="mt-0.5 font-mono text-xs text-muted tabular-nums"
@@ -537,7 +724,11 @@ async function copyText(text: string, markCmd = false) {
                         {{ formatShortDate(ver.createdAt, locale) }}
                       </div>
                     </div>
-                    <StatusDot :tone="statusTone(ver.status)" />
+                    <StatusDot
+                      :tone="statusTone(ver.status)"
+                      :aria-label="statusLabel(ver.status)"
+                      :title="statusLabel(ver.status)"
+                    />
                   </button>
                 </div>
               </UCard>
@@ -636,6 +827,30 @@ async function copyText(text: string, markCmd = false) {
                       </span>
                     </template>
 
+                    <template #authenticode-cell="{ row }">
+                      <StatusDot
+                        v-if="row.original.authenticode?.isSigned"
+                        :tone="
+                          row.original.authenticode.isCryptographicallyValid
+                            ? 'success'
+                            : 'error'
+                        "
+                        :label="
+                          row.original.authenticode.isCryptographicallyValid
+                            ? row.original.authenticode.isPostQuantum
+                              ? `${t('packages.authSignedValid')} (PQC)`
+                              : t('packages.authSignedValid')
+                            : t('packages.authSignedInvalid')
+                        "
+                        :title="row.original.authenticode.subject ?? undefined"
+                      />
+                      <StatusDot
+                        v-else
+                        tone="neutral"
+                        :label="t('packages.authUnsigned')"
+                      />
+                    </template>
+
                     <template #sizeBytes-cell="{ row }">
                       <span class="font-mono text-xs text-default tabular-nums">
                         {{
@@ -672,22 +887,48 @@ async function copyText(text: string, markCmd = false) {
 
                 <UCard :ui="{ body: 'p-0' }">
                   <template #header>
-                    <div class="flex items-center justify-between gap-2">
+                    <div
+                      class="flex flex-wrap items-center justify-between gap-2"
+                    >
                       <h2 class="text-sm font-medium text-highlighted">
                         {{ t("packages.manifestJson") }}
                       </h2>
-                      <UButton
-                        size="xs"
-                        variant="ghost"
-                        color="neutral"
-                        icon="i-lucide-copy"
-                        @click="copyText(prettyManifest)"
-                      >
-                        {{ t("common.copy") }}
-                      </UButton>
+                      <div class="flex items-center gap-2">
+                        <USelect
+                          v-if="detail.versions.length > 1"
+                          v-model="compareVersion"
+                          :items="compareVersionItems"
+                          value-key="value"
+                          size="xs"
+                          class="w-44"
+                        />
+                        <UButton
+                          size="xs"
+                          variant="ghost"
+                          color="neutral"
+                          icon="i-lucide-copy"
+                          @click="copyText(prettyManifest)"
+                        >
+                          {{ t("common.copy") }}
+                        </UButton>
+                      </div>
                     </div>
                   </template>
+                  <div
+                    v-if="compareVersion && compareVersion !== '__none__'"
+                    class="p-3"
+                  >
+                    <USkeleton v-if="loadingCompare" class="h-48 w-full" />
+                    <ManifestDiffViewer
+                      v-else
+                      :left-title="`v${compareVersion}`"
+                      :right-title="`v${versionDetail.version}`"
+                      :left-text="compareManifestText"
+                      :right-text="prettyManifest"
+                    />
+                  </div>
                   <pre
+                    v-else
                     class="max-h-96 overflow-auto bg-muted p-4 font-mono text-xs leading-relaxed text-default"
                     >{{ prettyManifest }}</pre>
                 </UCard>
@@ -695,6 +936,60 @@ async function copyText(text: string, markCmd = false) {
             </div>
           </template>
         </div>
+
+        <!-- Promote Modal -->
+        <UModal
+          v-model:open="promoteOpen"
+          :title="t('packages.promoteTitle')"
+          :ui="{ content: 'sm:max-w-md' }"
+        >
+          <template #body>
+            <form
+              id="promote-version-form"
+              class="space-y-4"
+              @submit.prevent="handlePromote"
+            >
+              <UAlert
+                v-if="promoteError"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-circle-alert"
+                :description="promoteError"
+              />
+              <UFormField :label="t('packages.targetFeed')" required>
+                <USelect
+                  v-model="promoteTargetSlug"
+                  :items="promoteFeedItems"
+                  value-key="value"
+                  :placeholder="t('common.selectOption')"
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField :label="t('packages.promoteComment')">
+                <UTextarea v-model="promoteComment" :rows="2" class="w-full" />
+              </UFormField>
+            </form>
+          </template>
+
+          <template #footer>
+            <UButton
+              variant="ghost"
+              color="neutral"
+              :disabled="mutating"
+              @click="promoteOpen = false"
+            >
+              {{ t("common.cancel") }}
+            </UButton>
+            <UButton
+              type="submit"
+              form="promote-version-form"
+              :loading="mutating"
+              :disabled="!promoteTargetSlug"
+            >
+              {{ t("packages.promote") }}
+            </UButton>
+          </template>
+        </UModal>
 
         <!-- Quarantine Modal -->
         <UModal
