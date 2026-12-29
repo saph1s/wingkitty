@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import { apiClient, formatApiError, formatBytes } from "~/api/client";
+import {
+  apiClient,
+  copyToClipboard,
+  formatApiError,
+  formatBytes,
+} from "~/api/client";
 import type { components } from "~/api/schema";
 
 export type CompletedUpload = components["schemas"]["CompleteUploadResult"];
@@ -83,6 +88,11 @@ async function startUpload(file: File) {
     return;
   }
 
+  if (file.size <= 0) {
+    errorMsg.value = t("publish.emptyFileError");
+    return;
+  }
+
   uploading.value = true;
   aborted.value = false;
   errorMsg.value = null;
@@ -90,6 +100,7 @@ async function startUpload(file: File) {
   uploadedBytes.value = 0;
   totalBytes.value = file.size;
 
+  let sessionIdToCleanup: string | null = null;
   try {
     const { data: init, error: initErr } = await apiClient.POST(
       "/api/v1/uploads/init",
@@ -109,6 +120,7 @@ async function startUpload(file: File) {
     }
 
     activeUploadId.value = init.uploadId;
+    sessionIdToCleanup = init.uploadId;
     abortController = new AbortController();
     const maxChunk = Math.max(
       1024 * 1024,
@@ -155,6 +167,7 @@ async function startUpload(file: File) {
       return;
     }
 
+    sessionIdToCleanup = null;
     completed.value = done;
     emit("completed", done);
   } catch (err) {
@@ -163,6 +176,13 @@ async function startUpload(file: File) {
         err instanceof Error ? err.message : t("publish.publishFailed");
     }
   } finally {
+    if (sessionIdToCleanup && !aborted.value) {
+      void apiClient
+        .DELETE("/api/v1/uploads/{uploadId}", {
+          params: { path: { uploadId: sessionIdToCleanup } },
+        })
+        .catch(() => {});
+    }
     uploading.value = false;
     activeUploadId.value = null;
     abortController = null;
@@ -230,11 +250,13 @@ async function cancelUpload() {
 }
 
 async function copyHash(value: string) {
-  await navigator.clipboard.writeText(value);
+  const ok = await copyToClipboard(value);
   toast.add({
-    title: t("common.copiedToClipboard"),
-    icon: "i-lucide-check",
-    color: "success",
+    title: ok
+      ? t("common.copiedToClipboard")
+      : t("common.clipboardUnavailable"),
+    icon: ok ? "i-lucide-check" : "i-lucide-circle-alert",
+    color: ok ? "success" : "warning",
   });
 }
 </script>

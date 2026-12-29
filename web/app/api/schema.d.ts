@@ -1314,6 +1314,8 @@ export interface components {
             notBefore?: null | string;
             /** Format: date-time */
             notAfter?: null | string;
+            isChainTrusted?: boolean;
+            hasCodeSigningEku?: boolean;
         };
         InstallerDependencies: {
             windowsFeatures?: null | string[];
@@ -2755,6 +2757,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeedSummaryDto"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
             /** @description Not Found */

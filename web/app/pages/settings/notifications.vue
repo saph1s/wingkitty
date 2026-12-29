@@ -25,6 +25,7 @@ const errorMsg = ref<string | null>(null);
 
 const editorOpen = ref(false);
 const editingId = ref<string | null>(null);
+const editingOriginalConfig = ref<Record<string, string> | null>(null);
 const saving = ref(false);
 const editorError = ref<string | null>(null);
 
@@ -143,6 +144,7 @@ async function loadAll() {
 
 function openCreate() {
   editingId.value = null;
+  editingOriginalConfig.value = null;
   editorError.value = null;
   ruleForm.name = "";
   ruleForm.provider = providers.value[0]?.providerKey ?? "webhook";
@@ -156,6 +158,7 @@ function openCreate() {
 
 function openEdit(rule: RuleDto) {
   editingId.value = rule.id;
+  editingOriginalConfig.value = { ...rule.config };
   editorError.value = null;
   ruleForm.name = rule.name;
   ruleForm.provider = rule.provider;
@@ -170,6 +173,50 @@ function openEdit(rule: RuleDto) {
   ruleForm.config = { ...rule.config };
   editorOpen.value = true;
 }
+
+function clearMaskedSecretsIfDestinationChanged() {
+  if (
+    !editingId.value ||
+    !editingOriginalConfig.value ||
+    !selectedProvider.value
+  ) {
+    return;
+  }
+  const orig = editingOriginalConfig.value;
+  let destinationChanged = false;
+  if (ruleForm.provider === "webhook") {
+    destinationChanged =
+      (ruleForm.config.url ?? "").trim().toLowerCase() !==
+      (orig.url ?? "").trim().toLowerCase();
+  } else if (ruleForm.provider === "smtp") {
+    const origTls = (orig.useTls ?? "true").toLowerCase() !== "false";
+    const nextTls =
+      (ruleForm.config.useTls ?? "true").toLowerCase() !== "false";
+    destinationChanged =
+      (ruleForm.config.host ?? "").trim().toLowerCase() !==
+        (orig.host ?? "").trim().toLowerCase() ||
+      (ruleForm.config.port ?? "587").trim() !== (orig.port ?? "587").trim() ||
+      (origTls && !nextTls);
+  }
+  if (!destinationChanged) return;
+  for (const field of selectedProvider.value.fields) {
+    if (field.isSecret && ruleForm.config[field.name] === "••••••••") {
+      ruleForm.config[field.name] = "";
+    }
+  }
+}
+
+watch(
+  () => [
+    ruleForm.config.url,
+    ruleForm.config.host,
+    ruleForm.config.port,
+    ruleForm.config.useTls,
+  ],
+  () => {
+    clearMaskedSecretsIfDestinationChanged();
+  },
+);
 
 function toggleEvent(evt: string, checked: boolean) {
   const idx = ruleForm.subscribedEvents.indexOf(evt);

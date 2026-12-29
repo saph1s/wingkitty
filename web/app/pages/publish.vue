@@ -253,7 +253,29 @@ async function runMsiRepackage() {
       return;
     }
 
-    if (data.primaryMsiAnalysis) applyAnalysis(data.primaryMsiAnalysis);
+    if (data.primaryMsiAnalysis) {
+      const hasBundledFiles =
+        bundleTransforms.value.length > 0 || bundleCompanions.value.length > 0;
+      const adjustedAnalysis: BlobAnalysis = hasBundledFiles
+        ? {
+            ...data.primaryMsiAnalysis,
+            authenticode: data.primaryMsiAnalysis.authenticode
+              ? {
+                  ...data.primaryMsiAnalysis.authenticode,
+                  isCryptographicallyValid: false,
+                  isChainTrusted: false,
+                }
+              : data.primaryMsiAnalysis.authenticode,
+            warnings: Array.from(
+              new Set([
+                ...(data.primaryMsiAnalysis.warnings ?? []),
+                "archive_contains_unverified_companions",
+              ]),
+            ),
+          }
+        : data.primaryMsiAnalysis;
+      applyAnalysis(adjustedAnalysis);
+    }
     manual.blobSha256 = data.blobSha256;
     manual.installerType = "zip";
     manual.nestedInstallerType = data.nestedInstallerType;

@@ -39,6 +39,10 @@ export const useAuthStore = defineStore("auth", () => {
 
   const canReadAudit = computed(() => hasGlobalPermission("system.audit.read"));
 
+  const canManageAuditCheckpoints = computed(() =>
+    hasGlobalPermission("system.settings.manage"),
+  );
+
   const canManageNotifications = computed(() =>
     hasGlobalPermission("system.webhooks.manage"),
   );
@@ -128,6 +132,7 @@ export const useAuthStore = defineStore("auth", () => {
     canManageRbac,
     canCreateFeed,
     canReadAudit,
+    canManageAuditCheckpoints,
     canManageNotifications,
     hasGlobalPermission,
     notifyFeedsChanged,

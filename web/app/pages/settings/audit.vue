@@ -2,11 +2,13 @@
 import type { TableColumn } from "@nuxt/ui";
 import {
   apiClient,
+  copyToClipboard,
   formatApiError,
   formatDateTime,
   formatNumber,
 } from "~/api/client";
 import type { components } from "~/api/schema";
+import { useAuthStore } from "~/stores/auth";
 
 type AuditEventDto = components["schemas"]["AuditEventDto"];
 type AuditCheckpointDto = components["schemas"]["AuditCheckpointDto"];
@@ -14,6 +16,7 @@ type VerificationResult = components["schemas"]["AuditChainVerificationResult"];
 
 const { t, locale } = useI18n();
 const toast = useToast();
+const auth = useAuthStore();
 
 useHead(() => ({
   title: t("audit.title"),
@@ -166,9 +169,19 @@ async function sealCheckpoint() {
   sealing.value = true;
   errorMsg.value = null;
   try {
-    const { error } = await apiClient.POST("/api/v1/audit/checkpoints");
+    const { data, error, response } = await apiClient.POST(
+      "/api/v1/audit/checkpoints",
+    );
     if (error) {
       errorMsg.value = formatApiError(error);
+      return;
+    }
+    if (response.status === 204 || !data) {
+      toast.add({
+        title: t("audit.checkpointNoNewEvents"),
+        icon: "i-lucide-info",
+        color: "neutral",
+      });
       return;
     }
     toast.add({
@@ -211,11 +224,13 @@ function clearFilters() {
 }
 
 async function copyHash(value: string) {
-  await navigator.clipboard.writeText(value);
+  const ok = await copyToClipboard(value);
   toast.add({
-    title: t("common.copiedToClipboard"),
-    icon: "i-lucide-check",
-    color: "success",
+    title: ok
+      ? t("common.copiedToClipboard")
+      : t("common.clipboardUnavailable"),
+    icon: ok ? "i-lucide-check" : "i-lucide-circle-alert",
+    color: ok ? "success" : "warning",
   });
 }
 
@@ -262,6 +277,7 @@ onMounted(() => {
               Syslog
             </UButton>
             <UButton
+              v-if="auth.canManageAuditCheckpoints"
               size="sm"
               variant="soft"
               icon="i-lucide-lock"

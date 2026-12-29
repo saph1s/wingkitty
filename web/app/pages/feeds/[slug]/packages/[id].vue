@@ -2,6 +2,7 @@
 import type { BreadcrumbItem, TableColumn } from "@nuxt/ui";
 import {
   apiClient,
+  copyToClipboard,
   formatApiError,
   formatBytes,
   formatNumber,
@@ -116,16 +117,22 @@ function statusTone(status: VersionDetail["status"] | null | undefined) {
 }
 
 const isVirtualFeed = computed(() => feed.value?.feedType === "Virtual");
-const canPromote = computed(
-  () =>
-    packagePermissions.value.includes("package.promote") ||
-    packagePermissions.value.includes("package.publish") ||
-    packagePermissions.value.includes("feed.manage"),
+// Promotion checks feed.read on the source feed and package.promote on the target feed,
+// so any authenticated user who can view the source package may open the promote modal.
+const canPromote = computed(() => auth.isAuthenticated);
+const canApprove = computed(() =>
+  feed.value?.requireFourEyesApproval
+    ? packagePermissions.value.includes("package.approve")
+    : packagePermissions.value.includes("package.approve") ||
+      packagePermissions.value.includes("package.publish"),
 );
-const canApprove = computed(
-  () =>
-    packagePermissions.value.includes("package.approve") ||
-    packagePermissions.value.includes("package.publish"),
+const isSelfApprovalBlocked = computed(() =>
+  Boolean(
+    feed.value?.requireFourEyesApproval &&
+    versionDetail.value?.createdByUserId &&
+    auth.session?.userId &&
+    versionDetail.value.createdByUserId === auth.session.userId,
+  ),
 );
 const canQuarantine = computed(() =>
   packagePermissions.value.includes("package.quarantine"),
@@ -464,13 +471,15 @@ watch(compareVersion, async (ver) => {
 });
 
 async function copyText(text: string, markCmd = false) {
-  await navigator.clipboard.writeText(text);
+  const ok = await copyToClipboard(text);
   toast.add({
-    title: t("common.copiedToClipboard"),
-    icon: "i-lucide-check",
-    color: "success",
+    title: ok
+      ? t("common.copiedToClipboard")
+      : t("common.clipboardUnavailable"),
+    icon: ok ? "i-lucide-check" : "i-lucide-circle-alert",
+    color: ok ? "success" : "warning",
   });
-  if (markCmd) {
+  if (ok && markCmd) {
     copiedCmd.value = true;
     setTimeout(() => {
       copiedCmd.value = false;
@@ -517,21 +526,31 @@ async function copyText(text: string, markCmd = false) {
               "
               @click="togglePin"
             />
-            <UButton
+            <UTooltip
               v-if="
                 versionDetail.status !== 'Published' &&
                 canApprove &&
                 (versionDetail.status !== 'Quarantined' || canQuarantine)
               "
-              size="sm"
-              color="success"
-              variant="soft"
-              icon="i-lucide-check"
-              :loading="mutating"
-              @click="approveVersion"
+              :text="
+                isSelfApprovalBlocked
+                  ? t('packages.selfApprovalBlockedHint')
+                  : undefined
+              "
+              :disabled="!isSelfApprovalBlocked"
             >
-              {{ t("packages.approve") }}
-            </UButton>
+              <UButton
+                size="sm"
+                color="success"
+                variant="soft"
+                icon="i-lucide-check"
+                :loading="mutating"
+                :disabled="mutating || isSelfApprovalBlocked"
+                @click="approveVersion"
+              >
+                {{ t("packages.approve") }}
+              </UButton>
+            </UTooltip>
             <UButton
               v-if="versionDetail.status !== 'Quarantined' && canQuarantine"
               size="sm"

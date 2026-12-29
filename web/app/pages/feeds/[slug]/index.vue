@@ -2,6 +2,7 @@
 import type { BreadcrumbItem, TableColumn } from "@nuxt/ui";
 import {
   apiClient,
+  copyToClipboard,
   formatApiError,
   formatDateTime,
   formatNumber,
@@ -559,10 +560,12 @@ async function handleSaveSettings() {
       .split(/[\n,]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const thumbprints = settingsForm.allowedThumbprintsText
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const thumbprints = settingsForm.requireAuthenticode
+      ? settingsForm.allowedThumbprintsText
+          .split(/[\n,]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
 
     const { data, error } = await apiClient.PUT("/api/v1/feeds/{feedSlug}", {
       params: { path: { feedSlug: feedSlug.value } },
@@ -626,11 +629,13 @@ function openConnectWithToken(raw?: string) {
 
 async function copyRawToken() {
   if (!newlyIssuedRawToken.value) return;
-  await navigator.clipboard.writeText(newlyIssuedRawToken.value);
+  const ok = await copyToClipboard(newlyIssuedRawToken.value);
   toast.add({
-    title: t("common.copiedToClipboard"),
-    icon: "i-lucide-check",
-    color: "success",
+    title: ok
+      ? t("common.copiedToClipboard")
+      : t("common.clipboardUnavailable"),
+    icon: ok ? "i-lucide-check" : "i-lucide-circle-alert",
+    color: ok ? "success" : "warning",
   });
 }
 </script>
