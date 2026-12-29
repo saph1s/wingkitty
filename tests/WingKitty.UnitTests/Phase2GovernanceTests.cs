@@ -78,7 +78,7 @@ public sealed class Phase2GovernanceTests
                 },
                 "x64-msi"));
 
-        // Valid signature + matching allowlist thumbprint -> passes
+        // Valid signature + matching allowlist thumbprint -> passes (explicit pinning)
         AuthenticodePolicyValidator.ValidateForFeed(
             strictFeed,
             blobSha,
@@ -91,6 +91,62 @@ public sealed class Phase2GovernanceTests
                 NotAfter = DateTimeOffset.UtcNow.AddDays(30),
             },
             "x64-msi");
+
+        // Feed requiring Authenticode without pinned thumbprints must reject self-signed or non-CodeSigning certs.
+        var chainFeed = new Feed
+        {
+            Slug = "corp-chain",
+            DisplayName = "Chain",
+            RequireAuthenticode = true,
+            AllowedAuthenticodeThumbprints = [],
+        };
+
+        Assert.Throws<InvalidOperationException>(() =>
+            AuthenticodePolicyValidator.ValidateForFeed(
+                chainFeed,
+                blobSha,
+                new InstallerAuthenticodeRecord
+                {
+                    IsSigned = true,
+                    IsCryptographicallyValid = true,
+                    IsChainTrusted = false,
+                    HasCodeSigningEku = true,
+                },
+                "x64-msi"));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            AuthenticodePolicyValidator.ValidateForFeed(
+                chainFeed,
+                blobSha,
+                new InstallerAuthenticodeRecord
+                {
+                    IsSigned = true,
+                    IsCryptographicallyValid = true,
+                    IsChainTrusted = true,
+                    HasCodeSigningEku = false,
+                },
+                "x64-msi"));
+
+        AuthenticodePolicyValidator.ValidateForFeed(
+            chainFeed,
+            blobSha,
+            new InstallerAuthenticodeRecord
+            {
+                IsSigned = true,
+                IsCryptographicallyValid = true,
+                IsChainTrusted = true,
+                HasCodeSigningEku = true,
+                NotBefore = DateTimeOffset.UtcNow.AddDays(-1),
+                NotAfter = DateTimeOffset.UtcNow.AddDays(30),
+            },
+            "x64-msi");
+    }
+
+    [Fact]
+    public void NetworkOptions_KnownProxyNetworks_DefaultsToLoopbackOnly()
+    {
+        var defaults = new NetworkOptions().KnownProxyNetworks;
+        Assert.Equal(["127.0.0.1/32", "::1/128"], defaults);
     }
 
     [Fact]

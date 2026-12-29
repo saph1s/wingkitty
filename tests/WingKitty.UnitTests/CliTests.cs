@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using WingKitty.Analyzers;
 using WingKitty.Cli;
 using Xunit;
 
@@ -516,6 +517,69 @@ public sealed class CliTests
 
         Assert.Equal(1, timeoutExit);
         Assert.Contains("Request timed out", err2.ToString());
+    }
+
+    [Fact]
+    public void ValidateRequireSigned_RejectsExpiredAndFutureCertificates()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var expired = new AuthenticodeSignatureInfo(
+            IsSigned: true,
+            IsCryptographicallyValid: true,
+            Subject: "CN=Expired",
+            Issuer: "CN=CA",
+            Thumbprint: new string('a', 64),
+            SignatureAlgorithmOid: "1.2.840.113549.1.1.11",
+            DigestAlgorithm: "SHA256",
+            IsPostQuantum: false,
+            NotBefore: now.AddDays(-60),
+            NotAfter: now.AddDays(-1));
+
+        var future = expired with { NotBefore = now.AddHours(2), NotAfter = now.AddDays(30) };
+        var valid = expired with { NotBefore = now.AddDays(-1), NotAfter = now.AddDays(30) };
+
+        Assert.Contains("expired", CliApplication.ValidateRequireSigned(expired, now),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not valid until", CliApplication.ValidateRequireSigned(future, now),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Null(CliApplication.ValidateRequireSigned(valid, now));
+    }
+
+    [Fact]
+    public async Task PushCommand_YamlOnly_SkipsFeedIdResolutionRequest()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var dir = CreateTempDir();
+        try
+        {
+            var yamlPath = Path.Combine(dir, "manifest.yaml");
+            await File.WriteAllTextAsync(yamlPath, "PackageIdentifier: Contoso.YamlOnly\n", ct);
+
+            var calledUrls = new List<string>();
+            using var handler = new StubHttpMessageHandler((req, _) =>
+            {
+                calledUrls.Add($"{req.Method} {req.RequestUri?.AbsolutePath}");
+                return Task.FromResult(JsonResponse(HttpStatusCode.Created,
+                    new { packageIdentifier = "Contoso.YamlOnly", version = "1.0.0", status = "Published" }));
+            });
+
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var exit = await CliApplication.RunAsync(
+                ["push", "--server", "https://wk.local", "--token", "tok", "--feed", "corp-dev", "--yaml", yamlPath],
+                stdout,
+                stderr,
+                (s, t, p) => new WingKittyApiClient(s, t, handler, p),
+                ct);
+
+            Assert.Equal(0, exit);
+            Assert.Single(calledUrls);
+            Assert.Equal("POST /api/v1/feeds/corp-dev/push", calledUrls[0]);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunCliAsync(

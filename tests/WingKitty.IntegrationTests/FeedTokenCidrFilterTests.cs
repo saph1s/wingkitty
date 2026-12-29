@@ -134,6 +134,31 @@ public sealed class FeedTokenCidrFilterTests
             using var partBlocked = await tokenClient.SendAsync(partBlockedReq, ct);
             Assert.Equal(HttpStatusCode.Forbidden, partBlocked.StatusCode);
 
+            // Appending ?feedId=<random-guid> must not bypass upload-session CIDR enforcement.
+            var bogusFeedId = Guid.CreateVersion7();
+            using var statusSpoofBlocked = await SendTokenRequestAsync(
+                tokenClient, HttpMethod.Get, $"/api/v1/uploads/{uploadId}?feedId={bogusFeedId}",
+                devToken, "203.0.113.5", ct: ct);
+            Assert.Equal(HttpStatusCode.Forbidden, statusSpoofBlocked.StatusCode);
+
+            using var partSpoofReq = new HttpRequestMessage(
+                HttpMethod.Put, $"/api/v1/uploads/{uploadId}/parts/1?feedId={bogusFeedId}");
+            partSpoofReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", devToken);
+            partSpoofReq.Headers.Add(TestIpHeader, "203.0.113.5");
+            partSpoofReq.Content = new ByteArrayContent("0123456789"u8.ToArray());
+            using var partSpoofBlocked = await tokenClient.SendAsync(partSpoofReq, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, partSpoofBlocked.StatusCode);
+
+            using var completeSpoofBlocked = await SendTokenRequestAsync(
+                tokenClient, HttpMethod.Post, $"/api/v1/uploads/{uploadId}/complete?feedId={bogusFeedId}",
+                devToken, "203.0.113.5", new { }, ct: ct);
+            Assert.Equal(HttpStatusCode.Forbidden, completeSpoofBlocked.StatusCode);
+
+            using var abortSpoofBlocked = await SendTokenRequestAsync(
+                tokenClient, HttpMethod.Delete, $"/api/v1/uploads/{uploadId}?feedId={bogusFeedId}",
+                devToken, "203.0.113.5", ct: ct);
+            Assert.Equal(HttpStatusCode.Forbidden, abortSpoofBlocked.StatusCode);
+
             using var analyzeBlocked = await SendTokenRequestAsync(
                 tokenClient, HttpMethod.Post, $"/api/v1/uploads/blobs/{new string('b', 64)}/analyze?feedId={devFeedId}",
                 devToken, "203.0.113.5", ct: ct);

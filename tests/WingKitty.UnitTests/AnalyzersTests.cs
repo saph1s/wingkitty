@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Formats.Asn1;
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
@@ -95,11 +96,30 @@ public sealed class AnalyzersTests
     {
         var ct = TestContext.Current.CancellationToken;
         var tempMsix = Path.Combine(Path.GetTempPath(), $"wk-test-{Guid.NewGuid():N}.msix");
-        var tempTampered = Path.Combine(Path.GetTempPath(), $"wk-tampered-{Guid.NewGuid():N}.msix");
+        var tempTamperedBlockMap = Path.Combine(Path.GetTempPath(), $"wk-tampered-bm-{Guid.NewGuid():N}.msix");
+        var tempTamperedManifest = Path.Combine(Path.GetTempPath(), $"wk-tampered-mf-{Guid.NewGuid():N}.msix");
+        var tempUnlistedFile = Path.Combine(Path.GetTempPath(), $"wk-unlisted-{Guid.NewGuid():N}.msix");
         try
         {
+            var manifestXml = """
+                              <?xml version="1.0" encoding="utf-8"?>
+                              <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+                                <Identity Name="Contoso.DesktopApp" Publisher="CN=Contoso Corp" Version="3.1.0.0" ProcessorArchitecture="x64" />
+                                <Properties>
+                                  <DisplayName>Contoso Desktop</DisplayName>
+                                  <PublisherDisplayName>Contoso Corporation</PublisherDisplayName>
+                                  <Logo>Assets\Logo.png</Logo>
+                                </Properties>
+                              </Package>
+                              """;
+            var manifestBytes = Encoding.UTF8.GetBytes(manifestXml);
+            var fakePng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D };
             var contentTypesXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types/>"u8.ToArray();
-            var blockMapXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockMap/>"u8.ToArray();
+            var blockMapXml = BuildAppxBlockMapXml(
+            [
+                ("AppxManifest.xml", manifestBytes),
+                ("Assets\\Logo.scale-200.png", fakePng),
+            ]);
             var (cmsBytes, thumbprint) = CreateAppxSpcSignedCms("CN=\"Contoso, Inc.\", O=\"Contoso, Inc.\"",
                 contentTypesXml, blockMapXml);
             var p7x = new byte[4 + cmsBytes.Length];
@@ -107,21 +127,9 @@ public sealed class AnalyzersTests
             cmsBytes.CopyTo(p7x, 4);
             var expectedSigSha = Convert.ToHexStringLower(SHA256.HashData(p7x));
 
-            var fakePng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D };
-
             using (var zip = ZipFile.Open(tempMsix, ZipArchiveMode.Create))
             {
-                AddTextEntry(zip, "AppxManifest.xml", """
-                                                      <?xml version="1.0" encoding="utf-8"?>
-                                                      <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
-                                                        <Identity Name="Contoso.DesktopApp" Publisher="CN=Contoso Corp" Version="3.1.0.0" ProcessorArchitecture="x64" />
-                                                        <Properties>
-                                                          <DisplayName>Contoso Desktop</DisplayName>
-                                                          <PublisherDisplayName>Contoso Corporation</PublisherDisplayName>
-                                                          <Logo>Assets\Logo.png</Logo>
-                                                        </Properties>
-                                                      </Package>
-                                                      """);
+                AddBinaryEntry(zip, "AppxManifest.xml", manifestBytes);
                 AddBinaryEntry(zip, "[Content_Types].xml", contentTypesXml);
                 AddBinaryEntry(zip, "AppxBlockMap.xml", blockMapXml);
                 AddBinaryEntry(zip, "AppxSignature.p7x", p7x);
@@ -144,8 +152,8 @@ public sealed class AnalyzersTests
             Assert.Equal(thumbprint, result.Authenticode.Thumbprint);
             Assert.Equal(fakePng, result.ExtractedIconPng);
 
-            // Transplanting AppxSignature.p7x onto modified AppxBlockMap.xml MUST fail cryptographic validation!
-            using (var badZip = ZipFile.Open(tempTampered, ZipArchiveMode.Create))
+            // 1. Transplanting AppxSignature.p7x onto modified AppxBlockMap.xml MUST fail validation.
+            using (var badZip = ZipFile.Open(tempTamperedBlockMap, ZipArchiveMode.Create))
             {
                 AddBinaryEntry(badZip, "[Content_Types].xml", contentTypesXml);
                 AddBinaryEntry(badZip, "AppxBlockMap.xml",
@@ -153,17 +161,240 @@ public sealed class AnalyzersTests
                 AddBinaryEntry(badZip, "AppxSignature.p7x", p7x);
             }
 
-            var tamperedResult = await analyzer.AnalyzeAsync(tempTampered, "Tampered.msix", ct);
-            Assert.NotNull(tamperedResult.Authenticode);
-            Assert.True(tamperedResult.Authenticode!.IsSigned);
-            Assert.False(tamperedResult.Authenticode.IsCryptographicallyValid);
+            var tamperedBmResult = await analyzer.AnalyzeAsync(tempTamperedBlockMap, "Tampered.msix", ct);
+            Assert.True(tamperedBmResult.Authenticode!.IsSigned);
+            Assert.False(tamperedBmResult.Authenticode.IsCryptographicallyValid);
+
+            // 2. Keeping [Content_Types].xml, AppxBlockMap.xml, and AppxSignature.p7x untouched while
+            //    tampering with AppxManifest.xml MUST fail block-hash verification.
+            using (var badManifestZip = ZipFile.Open(tempTamperedManifest, ZipArchiveMode.Create))
+            {
+                AddBinaryEntry(badManifestZip, "AppxManifest.xml",
+                    Encoding.UTF8.GetBytes(manifestXml.Replace("3.1.0.0", "9.9.9.9", StringComparison.Ordinal)));
+                AddBinaryEntry(badManifestZip, "[Content_Types].xml", contentTypesXml);
+                AddBinaryEntry(badManifestZip, "AppxBlockMap.xml", blockMapXml);
+                AddBinaryEntry(badManifestZip, "AppxSignature.p7x", p7x);
+                AddBinaryEntry(badManifestZip, "Assets/Logo.scale-200.png", fakePng);
+            }
+
+            var tamperedManifestResult = await analyzer.AnalyzeAsync(tempTamperedManifest, "TamperedMf.msix", ct);
+            Assert.True(tamperedManifestResult.Authenticode!.IsSigned);
+            Assert.False(tamperedManifestResult.Authenticode.IsCryptographicallyValid);
+
+            // 3. Injecting an unlisted payload file not covered by AppxBlockMap.xml MUST fail validation.
+            using (var unlistedZip = ZipFile.Open(tempUnlistedFile, ZipArchiveMode.Create))
+            {
+                AddBinaryEntry(unlistedZip, "AppxManifest.xml", manifestBytes);
+                AddBinaryEntry(unlistedZip, "[Content_Types].xml", contentTypesXml);
+                AddBinaryEntry(unlistedZip, "AppxBlockMap.xml", blockMapXml);
+                AddBinaryEntry(unlistedZip, "AppxSignature.p7x", p7x);
+                AddBinaryEntry(unlistedZip, "Assets/Logo.scale-200.png", fakePng);
+                AddBinaryEntry(unlistedZip, "evil.exe", "MZ-UNLISTED"u8.ToArray());
+            }
+
+            var unlistedResult = await analyzer.AnalyzeAsync(tempUnlistedFile, "Unlisted.msix", ct);
+            Assert.True(unlistedResult.Authenticode!.IsSigned);
+            Assert.False(unlistedResult.Authenticode.IsCryptographicallyValid);
         }
         finally
         {
-            if (File.Exists(tempMsix))
-                File.Delete(tempMsix);
-            if (File.Exists(tempTampered))
-                File.Delete(tempTampered);
+            foreach (var p in new[] { tempMsix, tempTamperedBlockMap, tempTamperedManifest, tempUnlistedFile })
+            {
+                if (File.Exists(p))
+                    File.Delete(p);
+            }
+        }
+    }
+
+    [Fact]
+    public void AuthenticodeVerifier_EvaluatesCodeSigningEkuAndCustomTrustedRootChain()
+    {
+        var tempRootPem = Path.Combine(Path.GetTempPath(), $"wk-root-ca-{Guid.NewGuid():N}.pem");
+        try
+        {
+            using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var rootReq = new CertificateRequest("CN=WingKitty Enterprise Root CA", rootKey, HashAlgorithmName.SHA256);
+            rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(
+                X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            var now = DateTimeOffset.UtcNow;
+            using var rootCert = rootReq.CreateSelfSigned(now.AddMinutes(-10), now.AddDays(365));
+            File.WriteAllText(tempRootPem, rootCert.ExportCertificatePem());
+
+            var trustOptions = new AuthenticodeTrustOptions([tempRootPem]);
+
+            // Leaf cert WITH Code Signing EKU (1.3.6.1.5.5.7.3.3) signed by Enterprise Root CA
+            var codeSignCms = CreateCaIssuedCms(rootCert, "CN=Contoso Code Signer", "1.3.6.1.5.5.7.3.3");
+            var untrustedResult = AuthenticodeVerifier.VerifyCmsBytes(codeSignCms);
+            Assert.True(untrustedResult.IsCryptographicallyValid);
+            Assert.True(untrustedResult.HasCodeSigningEku);
+            Assert.False(untrustedResult.IsChainTrusted);
+
+            var trustedResult = AuthenticodeVerifier.VerifyCmsBytes(codeSignCms, trustOptions: trustOptions);
+            Assert.True(trustedResult.IsCryptographicallyValid);
+            Assert.True(trustedResult.HasCodeSigningEku);
+            Assert.True(trustedResult.IsChainTrusted);
+
+            // Leaf cert WITH TLS Server EKU (1.3.6.1.5.5.7.3.1) only -> MUST NOT pass Code Signing EKU/trust
+            var serverAuthCms = CreateCaIssuedCms(rootCert, "CN=web.corp.local", "1.3.6.1.5.5.7.3.1");
+            var wrongEkuResult = AuthenticodeVerifier.VerifyCmsBytes(serverAuthCms, trustOptions: trustOptions);
+            Assert.True(wrongEkuResult.IsCryptographicallyValid);
+            Assert.False(wrongEkuResult.HasCodeSigningEku);
+            Assert.False(wrongEkuResult.IsChainTrusted);
+        }
+        finally
+        {
+            if (File.Exists(tempRootPem))
+                File.Delete(tempRootPem);
+        }
+    }
+
+    [Fact]
+    public async Task CompoundFileSignatureReader_VerifiesSignedMsiWithLargeSignatureAndMiniStream()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tempMsi = Path.Combine(Path.GetTempPath(), $"wk-large-sig-{Guid.NewGuid():N}.msi");
+        try
+        {
+            var miniPropertyPayload = Encoding.UTF8.GetBytes("ProductName=Contoso\nProductVersion=1.0.0\n");
+            var rootClsid = new byte[16];
+            rootClsid[0] = 0x84;
+            rootClsid[15] = 0x42;
+
+            // Compute expected MS-CFB MSI content digest (Property stream bytes + root storage CLSID).
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hasher.AppendData(miniPropertyPayload);
+            hasher.AppendData(rootClsid);
+            var expectedDigest = hasher.GetHashAndReset();
+
+            // Create a valid SPC Authenticode CMS whose size is >= 4096 bytes (forces regular-sector storage
+            // for \x05DigitalSignature while Property sits in the < 4 KiB MiniStream).
+            var largeSigCms = CreatePaddedSpcCms(expectedDigest, minBytes: 5_000);
+            Assert.True(largeSigCms.Length >= 4096);
+
+            var cfbBytes =
+                BuildMinimalSignedCfbFile(miniPropertyPayload, rootClsid, largeSigCms, out var miniPayloadOffset);
+            await File.WriteAllBytesAsync(tempMsi, cfbBytes, ct);
+
+            var verified = AuthenticodeVerifier.VerifyMsiFile(tempMsi);
+            Assert.True(verified.IsSigned);
+            Assert.True(verified.IsCryptographicallyValid);
+
+            // Tamper 1 byte inside the MiniStream Property payload -> digest MUST fail!
+            cfbBytes[miniPayloadOffset] ^= 0x55;
+            await File.WriteAllBytesAsync(tempMsi, cfbBytes, ct);
+
+            var tampered = AuthenticodeVerifier.VerifyMsiFile(tempMsi);
+            Assert.True(tampered.IsSigned);
+            Assert.False(tampered.IsCryptographicallyValid);
+        }
+        finally
+        {
+            if (File.Exists(tempMsi))
+                File.Delete(tempMsi);
+        }
+    }
+
+    [Fact]
+    public async Task ZipBinaryAnalyzer_DowngradesAuthenticodeForNonInertCompanionsLikeCabAndConfig()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"wk-zip-auth-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Build a valid cryptographically signed MSIX to nest inside ZIPs.
+            var manifestBytes = Encoding.UTF8.GetBytes("""
+                                                       <?xml version="1.0" encoding="utf-8"?>
+                                                       <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+                                                         <Identity Name="Contoso.Nested" Publisher="CN=Contoso Corp" Version="1.0.0.0" ProcessorArchitecture="x64" />
+                                                       </Package>
+                                                       """);
+            var contentTypesXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types/>"u8.ToArray();
+            var blockMapXml = BuildAppxBlockMapXml([("AppxManifest.xml", manifestBytes)]);
+            var (cmsBytes, _) = CreateAppxSpcSignedCms("CN=Contoso Corp", contentTypesXml, blockMapXml);
+            var p7x = new byte[4 + cmsBytes.Length];
+            "PKCX"u8.CopyTo(p7x);
+            cmsBytes.CopyTo(p7x, 4);
+
+            var msixPath = Path.Combine(tempDir, "nested.msix");
+            using (var msix = ZipFile.Open(msixPath, ZipArchiveMode.Create))
+            {
+                AddBinaryEntry(msix, "AppxManifest.xml", manifestBytes);
+                AddBinaryEntry(msix, "[Content_Types].xml", contentTypesXml);
+                AddBinaryEntry(msix, "AppxBlockMap.xml", blockMapXml);
+                AddBinaryEntry(msix, "AppxSignature.p7x", p7x);
+            }
+
+            var msixBytes = await File.ReadAllBytesAsync(msixPath, ct);
+
+            var registry = new BinaryAnalyzerRegistry();
+
+            // Inert README.txt companion preserves signature validity.
+            var cleanZip = Path.Combine(tempDir, "clean.zip");
+            using (var z = ZipFile.Open(cleanZip, ZipArchiveMode.Create))
+            {
+                AddBinaryEntry(z, "app.msix", msixBytes);
+                AddTextEntry(z, "README.txt", "Install instructions");
+            }
+
+            var cleanRes = await registry.AnalyzeAsync(cleanZip, "clean.zip", ct);
+            Assert.True(cleanRes!.Authenticode!.IsCryptographicallyValid);
+
+            // External .cab companion MUST downgrade Authenticode validity.
+            var cabZip = Path.Combine(tempDir, "with-cab.zip");
+            using (var z = ZipFile.Open(cabZip, ZipArchiveMode.Create))
+            {
+                AddBinaryEntry(z, "app.msix", msixBytes);
+                AddBinaryEntry(z, "data1.cab", "MSCF-FAKE-CAB"u8.ToArray());
+            }
+
+            var cabRes = await registry.AnalyzeAsync(cabZip, "with-cab.zip", ct);
+            Assert.False(cabRes!.Authenticode!.IsCryptographicallyValid);
+            Assert.Contains("archive_contains_unverified_companions", cabRes.Warnings ?? []);
+
+            // .config companion MUST downgrade Authenticode validity.
+            var cfgZip = Path.Combine(tempDir, "with-config.zip");
+            using (var z = ZipFile.Open(cfgZip, ZipArchiveMode.Create))
+            {
+                AddBinaryEntry(z, "app.msix", msixBytes);
+                AddTextEntry(z, "app.exe.config", "<configuration/>");
+            }
+
+            var cfgRes = await registry.AnalyzeAsync(cfgZip, "with-config.zip", ct);
+            Assert.False(cfgRes!.Authenticode!.IsCryptographicallyValid);
+            Assert.Contains("archive_contains_unverified_companions", cfgRes.Warnings ?? []);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PeBinaryAnalyzer_HandlesMalformedPeWithoutThrowing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tempExe = Path.Combine(Path.GetTempPath(), $"wk-corrupt-{Guid.NewGuid():N}.exe");
+        try
+        {
+            // Minimal MZ header pointing to truncated/garbage PE signature.
+            var junk = new byte[128];
+            junk[0] = (byte)'M';
+            junk[1] = (byte)'Z';
+            junk[60] = 64;
+            "PE\0\0"u8.CopyTo(junk.AsSpan(64));
+            await File.WriteAllBytesAsync(tempExe, junk, ct);
+
+            var analyzer = new PeBinaryAnalyzer();
+            var result = await analyzer.AnalyzeAsync(tempExe, "corrupt.exe", ct);
+            Assert.Equal("exe", result.DetectedInstallerType);
+        }
+        finally
+        {
+            if (File.Exists(tempExe))
+                File.Delete(tempExe);
         }
     }
 
@@ -383,6 +614,202 @@ public sealed class AnalyzersTests
 
         var thumbprint = cert.GetCertHashString(HashAlgorithmName.SHA256).ToLowerInvariant();
         return (signedCms.Encode(), thumbprint);
+    }
+
+    private static byte[] BuildAppxBlockMapXml(IReadOnlyList<(string Name, byte[] Bytes)> entries)
+    {
+        var sb = new StringBuilder();
+        sb.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
+        sb.Append(
+            "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">");
+        foreach (var (name, bytes) in entries)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"<File Name=\"{name}\" Size=\"{bytes.Length}\" LfhSize=\"30\">");
+            for (var offset = 0; offset < bytes.Length; offset += 65_536)
+            {
+                var len = Math.Min(65_536, bytes.Length - offset);
+                var hash = Convert.ToBase64String(SHA256.HashData(bytes.AsSpan(offset, len)));
+                sb.Append(CultureInfo.InvariantCulture, $"<Block Hash=\"{hash}\" />");
+            }
+
+            sb.Append("</File>");
+        }
+
+        sb.Append("</BlockMap>");
+        return Encoding.UTF8.GetBytes(sb.ToString());
+    }
+
+    private static byte[] CreateCaIssuedCms(X509Certificate2 rootCert, string subjectName, string ekuOid)
+    {
+        using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var req = new CertificateRequest(subjectName, leafKey, HashAlgorithmName.SHA256);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new(ekuOid) }, critical: false));
+        var now = DateTimeOffset.UtcNow;
+        var serial = new byte[8];
+        RandomNumberGenerator.Fill(serial);
+        using var leafCert = req.Create(rootCert, now.AddMinutes(-5), now.AddDays(30), serial);
+        using var leafWithKey = leafCert.CopyWithPrivateKey(leafKey);
+
+        var contentInfo = new ContentInfo("WingKittyTrustChainPayload"u8.ToArray());
+        var signedCms = new SignedCms(contentInfo, detached: false);
+        var signer = new CmsSigner(SubjectIdentifierType.IssuerAndSerialNumber, leafWithKey)
+        {
+            DigestAlgorithm = new Oid("2.16.840.1.101.3.4.2.1"),
+            IncludeOption = X509IncludeOption.EndCertOnly,
+        };
+        signedCms.ComputeSignature(signer);
+        return signedCms.Encode();
+    }
+
+    private static byte[] CreatePaddedSpcCms(byte[] digestBytes, int minBytes)
+    {
+        using var key = RSA.Create(2048);
+        var req = new CertificateRequest("CN=WingKitty MSI Large Sig Signer", key, HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new("1.3.6.1.5.5.7.3.3") }, false));
+        var now = DateTimeOffset.UtcNow;
+        using var cert = req.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(30));
+
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            using (writer.PushSequence())
+                writer.WriteObjectIdentifier("1.3.6.1.4.1.311.2.1.15");
+
+            using (writer.PushSequence())
+            {
+                using (writer.PushSequence())
+                {
+                    writer.WriteObjectIdentifier("2.16.840.1.101.3.4.2.1");
+                    writer.WriteNull();
+                }
+
+                writer.WriteOctetString(digestBytes);
+            }
+        }
+
+        var spcContent = new ContentInfo(new Oid("1.3.6.1.4.1.311.2.1.4"), writer.Encode());
+        var signedCms = new SignedCms(spcContent, detached: false);
+        var signer = new CmsSigner(SubjectIdentifierType.IssuerAndSerialNumber, cert)
+        {
+            DigestAlgorithm = new Oid("2.16.840.1.101.3.4.2.1"),
+            IncludeOption = X509IncludeOption.EndCertOnly,
+        };
+        // Include extra unauthenticated attribute padding to push PKCS#7 past the 4096-byte MiniStream cutoff.
+        var padBytes = new byte[Math.Max(0, minBytes - 1500)];
+        var asnPad = new AsnWriter(AsnEncodingRules.DER);
+        asnPad.WriteOctetString(padBytes);
+        var attrOid = new Oid("1.2.840.113549.1.9.16.2.14");
+        signer.UnsignedAttributes.Add(new CryptographicAttributeObject(
+            attrOid,
+            new AsnEncodedDataCollection(new AsnEncodedData(attrOid, asnPad.Encode()))));
+        signedCms.ComputeSignature(signer);
+        return signedCms.Encode();
+    }
+
+    private static byte[] BuildMinimalSignedCfbFile(
+        byte[] miniPropertyPayload,
+        byte[] rootClsid,
+        byte[] signatureCmsBytes,
+        out int miniPayloadFileOffset)
+    {
+        const int sectorSize = 512;
+        const uint endOfChain = 0xFFFFFFFE;
+        const uint fatSect = 0xFFFFFFFD;
+        const uint freeSect = 0xFFFFFFFF;
+        const uint noStream = 0xFFFFFFFF;
+
+        // Sector layout (after 512-byte CFB header):
+        //   0: FAT sector
+        //   1: Directory sector (Root, Property, \x05DigitalSignature)
+        //   2: MiniFAT sector
+        //   3: Root MiniStream sector (contains Property payload in mini-sector 0)
+        //   4..(4 + sigSectors - 1): \x05DigitalSignature regular sectors (>= 4096 bytes)
+        var sigSectors = (signatureCmsBytes.Length + sectorSize - 1) / sectorSize;
+        var totalSectors = 4 + sigSectors;
+        var file = new byte[sectorSize * (1 + totalSectors)];
+
+        // CFB v3 header
+        new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }.CopyTo(file, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(24, 2), 0x003E); // minor
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(26, 2), 0x0003); // major v3
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(28, 2), 0xFFFE); // byte order
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(30, 2), 9); // sector shift 512
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(32, 2), 6); // mini sector shift 64
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(44, 4), 1); // num FAT sectors
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(48, 4), 1); // first dir sector
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(56, 4), 4096); // mini stream cutoff
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(60, 4), 2); // first MiniFAT sector
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(64, 4), 1); // num MiniFAT sectors
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(68, 4), endOfChain); // first DIFAT sector
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(72, 4), 0); // num DIFAT sectors
+        // DIFAT[0] = sector 0, remaining 108 entries = FreeSect
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(76, 4), 0);
+        for (var i = 1; i < 109; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(76 + i * 4, 4), freeSect);
+
+        // Sector 0: FAT
+        var fatSpan = file.AsSpan(sectorSize * 1, sectorSize);
+        for (var i = 0; i < 128; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(i * 4, 4), freeSect);
+        BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(0 * 4, 4), fatSect);
+        BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(1 * 4, 4), endOfChain); // Directory
+        BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(2 * 4, 4), endOfChain); // MiniFAT
+        BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(3 * 4, 4), endOfChain); // MiniStream
+        for (var s = 0; s < sigSectors; s++)
+        {
+            var next = s == sigSectors - 1 ? endOfChain : (uint)(4 + s + 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice((4 + s) * 4, 4), next);
+        }
+
+        // Sector 1: Directory entries (0 = Root Entry, 1 = Property, 2 = \x05DigitalSignature)
+        var dirBase = sectorSize * 2;
+        WriteDirEntry(file.AsSpan(dirBase, 128), "Root Entry", 5, noStream, noStream, 1, rootClsid, 3, 64);
+        WriteDirEntry(file.AsSpan(dirBase + 128, 128), "Property", 2, noStream, 2, noStream, new byte[16], 0,
+            (uint)miniPropertyPayload.Length);
+        WriteDirEntry(file.AsSpan(dirBase + 256, 128), "\u0005DigitalSignature", 2, noStream, noStream, noStream,
+            new byte[16], 4, (uint)signatureCmsBytes.Length);
+
+        // Sector 2: MiniFAT (mini-sector 0 -> EndOfChain)
+        var miniFatSpan = file.AsSpan(sectorSize * 3, sectorSize);
+        for (var i = 0; i < 128; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(miniFatSpan.Slice(i * 4, 4), freeSect);
+        BinaryPrimitives.WriteUInt32LittleEndian(miniFatSpan.Slice(0, 4), endOfChain);
+
+        // Sector 3: Root MiniStream (contains miniPropertyPayload at offset 0)
+        miniPayloadFileOffset = sectorSize * 4;
+        miniPropertyPayload.CopyTo(file, miniPayloadFileOffset);
+
+        // Sectors 4..: \x05DigitalSignature bytes
+        signatureCmsBytes.CopyTo(file, sectorSize * 5);
+
+        return file;
+    }
+
+    private static void WriteDirEntry(
+        Span<byte> entry,
+        string name,
+        byte objectType,
+        uint leftId,
+        uint rightId,
+        uint childId,
+        byte[] clsid,
+        uint startSector,
+        uint size)
+    {
+        var nameBytes = Encoding.Unicode.GetBytes(name + "\0");
+        nameBytes.CopyTo(entry);
+        BinaryPrimitives.WriteUInt16LittleEndian(entry[64..66], (ushort)nameBytes.Length);
+        entry[66] = objectType;
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[68..72], leftId);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[72..76], rightId);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[76..80], childId);
+        clsid.CopyTo(entry[80..96]);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[116..120], startSector);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[120..124], size);
     }
 
     private static void AddTextEntry(ZipArchive zip, string path, string text)
