@@ -205,8 +205,10 @@ public sealed class BlobAnalysisService(
             stored, iconName, "image/png", incrementRefCount: false, cancellationToken);
 
         if (associateWithFeedId.HasValue)
+        {
             await blobRegistry.AssociateWithFeedAsync(associateWithFeedId.Value, registered.Blob.Sha256,
                 cancellationToken);
+        }
 
         return registered.Blob.Sha256;
     }
