@@ -51,8 +51,10 @@ internal sealed class WingKittyApiClient : IDisposable
                          ?? "0.1.0";
         var safeVersion = cliVersion.Split('+', 2)[0];
 
+        // Disable automatic redirects so custom credential headers (e.g. X-WingKitty-Source-Token)
+        // are never leaked across HTTP redirects to another origin.
         _http = messageHandler is null
-            ? new HttpClient()
+            ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true)
             : new HttpClient(messageHandler, disposeHandler: false);
         _http.BaseAddress = _baseUri;
         _http.Timeout = TimeSpan.FromMinutes(10);

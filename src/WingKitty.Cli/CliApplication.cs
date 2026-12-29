@@ -189,14 +189,31 @@ internal static class CliApplication
             PrintAnalysisSummary(stdout, file.Name, result);
         }
 
-        if (requireSigned && result.Authenticode is not { IsSigned: true, IsCryptographicallyValid: true })
+        if (requireSigned)
         {
-            await stderr.WriteLineAsync(
-                "Error: Authenticode verification failed (--require-signed).".AsMemory(), ct);
-            return ExitSignatureFailed;
+            var sigFailure = ValidateRequireSigned(result.Authenticode, DateTimeOffset.UtcNow);
+            if (sigFailure is not null)
+            {
+                await stderr.WriteLineAsync($"Error: {sigFailure}".AsMemory(), ct);
+                return ExitSignatureFailed;
+            }
         }
 
         return ExitSuccess;
+    }
+
+    internal static string? ValidateRequireSigned(AuthenticodeSignatureInfo? auth, DateTimeOffset now)
+    {
+        if (auth is not { IsSigned: true, IsCryptographicallyValid: true })
+            return "Authenticode verification failed (--require-signed).";
+
+        if (auth.NotAfter.HasValue && auth.NotAfter.Value < now)
+            return $"Authenticode signer certificate expired at {auth.NotAfter.Value:O} (--require-signed).";
+
+        if (auth.NotBefore.HasValue && auth.NotBefore.Value > now.AddMinutes(5))
+            return $"Authenticode signer certificate is not valid until {auth.NotBefore.Value:O} (--require-signed).";
+
+        return null;
     }
 
     private static Command BuildPushCommand(Func<string, string, TextWriter, WingKittyApiClient> clientFactory)
@@ -260,7 +277,10 @@ internal static class CliApplication
         }
 
         using var client = clientFactory(server!, token!, stderr);
-        var feedId = explicitFeedId ?? await client.ResolveFeedIdAsync(feedSlug, ct);
+        var needsUpload = file is not null || mstFiles.Length > 0 || companionFiles.Length > 0;
+        var feedId = needsUpload
+            ? explicitFeedId ?? await client.ResolveFeedIdAsync(feedSlug, ct)
+            : Guid.Empty;
 
         string? primaryBlobSha = null;
         if (file is not null)
@@ -515,6 +535,7 @@ internal static class CliApplication
         stdout.WriteLine($"  Issuer:       {auth.Issuer ?? "-"}");
         stdout.WriteLine($"  Thumbprint:   {auth.Thumbprint ?? "-"}");
         stdout.WriteLine($"  Digest/Alg:   {auth.DigestAlgorithm ?? "-"} / {auth.SignatureAlgorithmOid ?? "-"}");
+        stdout.WriteLine($"  ChainTrusted: {auth.IsChainTrusted} (CodeSigning EKU: {auth.HasCodeSigningEku})");
         stdout.WriteLine($"  PostQuantum:  {auth.IsPostQuantum}");
         stdout.WriteLine($"  NotBefore:    {(auth.NotBefore.HasValue ? auth.NotBefore.Value.ToString("O") : "-")}");
         stdout.WriteLine($"  NotAfter:     {(auth.NotAfter.HasValue ? auth.NotAfter.Value.ToString("O") : "-")}");

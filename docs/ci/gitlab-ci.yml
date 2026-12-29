@@ -28,16 +28,16 @@ stages:
 winget:push:dev:
   extends: .wingkitty-base
   stage: winget-push
+  variables:
+    # Pass tokens via environment variables instead of CLI args to avoid /proc/<pid>/cmdline exposure.
+    WINGKITTY_TOKEN: "${WINGKITTY_DEV_PUSH_TOKEN}"
   rules:
     - if: '$CI_COMMIT_TAG'
   script:
     - ${WINGKITTY_BIN} analyze "./dist/${APP_INSTALLER}" --json --require-signed
     - |
       ${WINGKITTY_BIN} push "./dist/${APP_INSTALLER}" \
-        --server "${WINGKITTY_SERVER}" \
         --feed "corp-dev" \
-        --feed-id "${WINGKITTY_DEV_FEED_ID}" \
-        --token "${WINGKITTY_DEV_PUSH_TOKEN}" \
         --id "${WINGET_PACKAGE_ID}" \
         --version "${CI_COMMIT_TAG#v}"
 
@@ -45,16 +45,16 @@ winget:promote:prod:
   extends: .wingkitty-base
   stage: winget-promote
   when: manual
+  variables:
+    WINGKITTY_TOKEN: "${WINGKITTY_PROD_PROMOTE_TOKEN}"
+    WINGKITTY_SOURCE_TOKEN: "${WINGKITTY_DEV_READ_TOKEN}"
   rules:
     - if: '$CI_COMMIT_TAG'
   script:
     - |
       ${WINGKITTY_BIN} promote \
-        --server "${WINGKITTY_SERVER}" \
         --from "corp-dev" \
         --to "corp-prod" \
         --id "${WINGET_PACKAGE_ID}" \
         --version "${CI_COMMIT_TAG#v}" \
-        --token "${WINGKITTY_PROD_PROMOTE_TOKEN}" \
-        --source-token "${WINGKITTY_DEV_READ_TOKEN}" \
         --comment "GitLab pipeline ${CI_PIPELINE_URL}"

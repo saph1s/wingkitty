@@ -39,8 +39,11 @@ jobs:
       - name: Resolve package version
         id: ver
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          RAW="${{ inputs.version || github.ref_name }}"
+          RAW="${INPUT_VERSION:-$REF_NAME}"
           echo "value=${RAW#v}" >> "$GITHUB_OUTPUT"
 
       - name: Analyze & Verify Authenticode before push
@@ -51,12 +54,13 @@ jobs:
         env:
           WINGKITTY_SERVER: ${{ vars.WINGKITTY_SERVER }}
           WINGKITTY_TOKEN: ${{ secrets.WINGKITTY_DEV_PUSH_TOKEN }}
+          TARGET_FEED: ${{ inputs.feed || 'corp-dev' }}
+          PACKAGE_VERSION: ${{ steps.ver.outputs.value }}
         run: |
           ./tools/wingkitty/wingkitty push ./dist/ContosoApp-x64.msi \
-            --feed "${{ inputs.feed || 'corp-dev' }}" \
-            --feed-id "${{ vars.WINGKITTY_DEV_FEED_ID }}" \
+            --feed "$TARGET_FEED" \
             --id "Contoso.App" \
-            --version "${{ steps.ver.outputs.value }}"
+            --version "$PACKAGE_VERSION"
 
       - name: Optional Promotion (dev -> staging)
         if: ${{ inputs.promote_to != '' }}
@@ -64,10 +68,14 @@ jobs:
           WINGKITTY_SERVER: ${{ vars.WINGKITTY_SERVER }}
           WINGKITTY_TOKEN: ${{ secrets.WINGKITTY_STAGING_PROMOTE_TOKEN }}
           WINGKITTY_SOURCE_TOKEN: ${{ secrets.WINGKITTY_DEV_READ_TOKEN }}
+          SOURCE_FEED: ${{ inputs.feed || 'corp-dev' }}
+          PROMOTE_TO_FEED: ${{ inputs.promote_to }}
+          PACKAGE_VERSION: ${{ steps.ver.outputs.value }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           ./tools/wingkitty/wingkitty promote \
-            --from "${{ inputs.feed || 'corp-dev' }}" \
-            --to "${{ inputs.promote_to }}" \
+            --from "$SOURCE_FEED" \
+            --to "$PROMOTE_TO_FEED" \
             --id "Contoso.App" \
-            --version "${{ steps.ver.outputs.value }}" \
-            --comment "Automated promotion from GitHub Actions run ${{ github.run_id }}"
+            --version "$PACKAGE_VERSION" \
+            --comment "Automated promotion from GitHub Actions run $RUN_ID"
