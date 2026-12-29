@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="WingKitty.UnitTests"/>
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="System.CommandLine"/>
   </ItemGroup>
 

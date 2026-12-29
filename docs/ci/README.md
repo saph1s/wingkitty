@@ -24,7 +24,6 @@ WingKitty provides first-class CI/CD publishing and promotion via scoped `FeedTo
 wingkitty push ./dist/MyApp.msi \
   --server https://winget.corp.local \
   --feed corp-dev \
-  --feed-id <FEED_UUID> \
   --token "$WINGKITTY_TOKEN" \
   --mst ./transforms/corp-settings.mst \
   --companion ./dist/license.dat
@@ -32,3 +31,9 @@ wingkitty push ./dist/MyApp.msi \
 
 WingKitty repackages the MSI, transforms, and companion files into a WinGet `zip` (`NestedInstallerType: msi`) bundle
 with safe `TRANSFORMS="..."` silent switches automatically.
+
+> **Notes:**
+> - `--feed-id <FEED_UUID>` is optional; when omitted, `wingkitty push` resolves the feed UUID automatically using the
+>   `feed:push` token (passing `--feed-id` skips the lookup request).
+> - `wingkitty push` and `wingkitty promote` write progress logs to `stderr` and machine-readable JSON strictly to
+>   `stdout` (safe to pipe into `jq`).

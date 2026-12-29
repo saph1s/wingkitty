@@ -14,5 +14,6 @@
     <ProjectReference Include="..\..\src\WingKitty.Protocol\WingKitty.Protocol.csproj"/>
     <ProjectReference Include="..\..\src\WingKitty.Analyzers\WingKitty.Analyzers.csproj"/>
     <ProjectReference Include="..\..\src\WingKitty.Core\WingKitty.Core.csproj"/>
+    <ProjectReference Include="..\..\src\WingKitty.Cli\WingKitty.Cli.csproj"/>
   </ItemGroup>
 </Project>
