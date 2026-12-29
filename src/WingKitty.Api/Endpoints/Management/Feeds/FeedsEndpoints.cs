@@ -24,7 +24,9 @@ public sealed class FeedsEndpoints : IEndpointModule
 
         group.MapGet("/{feedSlug}", GetFeedAsync)
             .WithName("GetFeed")
+            .RequireFeedTokenCidr()
             .Produces<FeedSummaryDto>(StatusCodes.Status200OK)
+            .Produces<ApiErrorResponse>(StatusCodes.Status403Forbidden)
             .Produces<ApiErrorResponse>(StatusCodes.Status404NotFound);
 
         group.MapPut("/{feedSlug}", UpdateFeedAsync)

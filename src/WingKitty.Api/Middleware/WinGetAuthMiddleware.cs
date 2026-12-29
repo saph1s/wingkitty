@@ -6,6 +6,7 @@ using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
+using WingKitty.Core.Security;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
 
@@ -152,19 +153,8 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
         return false;
     }
 
-    public static bool IsIpAllowed(IPAddress? remoteIp, IReadOnlyList<string> allowedCidrs)
-    {
-        if (allowedCidrs.Count == 0)
-            return true;
-
-        if (remoteIp is null)
-            return false;
-
-        var normalizedIp = remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp;
-        return allowedCidrs.Any(raw =>
-            (IPNetwork.TryParse(raw, out var network) && network.Contains(normalizedIp)) ||
-            (IPAddress.TryParse(raw, out var exactIp) && exactIp.Equals(normalizedIp)));
-    }
+    public static bool IsIpAllowed(IPAddress? remoteIp, IReadOnlyList<string> allowedCidrs) =>
+        CidrAllowlist.IsIpAllowed(remoteIp, allowedCidrs);
 
     private static string? ExtractHeaderToken(IHeaderDictionary headers)
     {

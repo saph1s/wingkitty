@@ -89,6 +89,13 @@ public sealed partial class UploadService(
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == uploadId, cancellationToken);
 
+    public async Task<Guid?> FindSessionFeedIdAsync(Guid uploadId, CancellationToken cancellationToken = default) =>
+        await db.UploadSessions
+            .AsNoTracking()
+            .Where(s => s.Id == uploadId)
+            .Select(s => (Guid?)s.FeedId)
+            .FirstOrDefaultAsync(cancellationToken);
+
     public async Task<UploadSessionStatusResult?> GetStatusAsync(
         Guid uploadId,
         CancellationToken cancellationToken = default)

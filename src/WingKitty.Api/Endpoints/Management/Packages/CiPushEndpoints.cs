@@ -50,6 +50,7 @@ public sealed class CiPushEndpoints : IEndpointModule
         app.MapPost("/api/v1/feeds/{feedSlug}/push", PushAsync)
             .WithTags("CI/CD")
             .WithName("PushPackageCi")
+            .RequireFeedTokenCidr()
             .Produces<PackageVersionDetailDto>(StatusCodes.Status201Created)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)

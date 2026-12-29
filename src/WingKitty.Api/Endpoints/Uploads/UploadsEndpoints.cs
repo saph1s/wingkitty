@@ -40,7 +40,8 @@ public sealed class UploadsEndpoints : IEndpointModule
     public void MapEndpoints(IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v1/uploads")
-            .WithTags("Uploads");
+            .WithTags("Uploads")
+            .RequireFeedTokenCidr(ResolveUploadCidrTargets);
 
         group.MapPost("/init", InitUploadAsync)
             .WithName("InitChunkedUpload")
@@ -230,8 +231,10 @@ public sealed class UploadsEndpoints : IEndpointModule
         CancellationToken ct)
     {
         if (!feedId.HasValue || feedId.Value == Guid.Empty)
+        {
             return ApiErrorResults.BadRequest("Query parameter 'feedId' is required to analyze an uploaded blob.",
                 httpContext);
+        }
 
         var (_, denied) = await CheckFeedUploadAccessAsync(httpContext, feedId.Value, ct);
         if (denied is not null)
@@ -280,6 +283,34 @@ public sealed class UploadsEndpoints : IEndpointModule
             ct: ct);
 
         return Results.Ok(result);
+    }
+
+    private static IEnumerable<FeedCidrTarget> ResolveUploadCidrTargets(EndpointFilterInvocationContext context)
+    {
+        var initReq = context.Arguments.OfType<InitUploadRequest>().FirstOrDefault();
+        if (initReq is not null)
+        {
+            yield return FeedCidrTarget.ById(initReq.FeedId);
+            yield break;
+        }
+
+        var repackReq = context.Arguments.OfType<RepackageMsiRequest>().FirstOrDefault();
+        if (repackReq is not null)
+        {
+            yield return FeedCidrTarget.ById(repackReq.FeedId);
+            yield break;
+        }
+
+        var queryFeedIdRaw = context.HttpContext.Request.Query["feedId"].FirstOrDefault();
+        if (Guid.TryParse(queryFeedIdRaw, out var queryFeedId))
+        {
+            yield return FeedCidrTarget.ById(queryFeedId);
+            yield break;
+        }
+
+        var uploadIdRaw = context.HttpContext.GetRouteValue("uploadId")?.ToString();
+        if (Guid.TryParse(uploadIdRaw, out var uploadId))
+            yield return FeedCidrTarget.ByUploadSession(uploadId);
     }
 
     private static bool HasAnyCredentials(HttpContext httpContext) =>

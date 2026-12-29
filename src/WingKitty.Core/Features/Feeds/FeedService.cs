@@ -18,6 +18,12 @@ public sealed partial class FeedService(
     HybridCache cache,
     TimeProvider timeProvider)
 {
+    private static readonly HybridCacheEntryOptions CidrCacheOptions = new()
+    {
+        Expiration = TimeSpan.FromMinutes(2),
+        LocalCacheExpiration = TimeSpan.FromSeconds(30),
+    };
+
     private static readonly FrozenSet<string> ReservedSlugs = new[]
     {
         "topology",
@@ -66,6 +72,43 @@ public sealed partial class FeedService(
         return await db.Feeds
             .AsNoTracking()
             .FirstOrDefaultAsync(f => f.Slug == normalized, cancellationToken);
+    }
+
+    public async Task<string[]?> GetAllowedCidrsBySlugAsync(string slug, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+            return null;
+
+        var normalized = slug.Trim().ToLowerInvariant();
+        return await cache.GetOrCreateAsync(
+            $"cidr:feed-slug:{normalized}",
+            normalized,
+            async (s, ct) => await db.Feeds
+                .AsNoTracking()
+                .Where(f => f.Slug == s)
+                .Select(f => f.AllowedCidrs)
+                .FirstOrDefaultAsync(ct),
+            CidrCacheOptions,
+            tags: [WingKittyCacheTags.Feed(normalized)],
+            cancellationToken: cancellationToken);
+    }
+
+    public async Task<string[]?> GetAllowedCidrsByIdAsync(Guid feedId, CancellationToken cancellationToken = default)
+    {
+        if (feedId == Guid.Empty)
+            return null;
+
+        return await cache.GetOrCreateAsync(
+            $"cidr:feed-id:{feedId:N}",
+            feedId,
+            async (id, ct) => await db.Feeds
+                .AsNoTracking()
+                .Where(f => f.Id == id)
+                .Select(f => f.AllowedCidrs)
+                .FirstOrDefaultAsync(ct),
+            CidrCacheOptions,
+            tags: [WingKittyCacheTags.FeedId(feedId)],
+            cancellationToken: cancellationToken);
     }
 
     public async Task<FeedSummaryDto?> GetSummaryBySlugAsync(string slug, CancellationToken cancellationToken = default)
@@ -143,6 +186,8 @@ public sealed partial class FeedService(
 
         db.Feeds.Add(feed);
         await db.SaveChangesAsync(cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feed.Id), cancellationToken);
 
         return new FeedSummaryDto(
             feed.Id,
@@ -192,6 +237,7 @@ public sealed partial class FeedService(
 
         await db.SaveChangesAsync(cancellationToken);
         await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feed.Id), cancellationToken);
 
         return (await GetSummaryBySlugAsync(feed.Slug, cancellationToken))!;
     }
@@ -263,6 +309,7 @@ public sealed partial class FeedService(
             await tx.CommitAsync(cancellationToken);
 
         await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(normalized), cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feed.Id), cancellationToken);
     }
 
     private async Task<IReadOnlyList<FeedSummaryDto>> EnrichVirtualFeedCountsAsync(

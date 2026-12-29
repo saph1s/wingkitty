@@ -1,5 +1,4 @@
 using WingKitty.Api.Infrastructure;
-using WingKitty.Api.Middleware;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
@@ -33,6 +32,7 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
 
         group.MapPost("/{packageIdentifier}/versions/{version}/promote", PromoteVersionAsync)
             .WithName("PromotePackageVersion")
+            .RequireFeedTokenCidr(ResolvePromotionCidrTargets)
             .Produces<PackageVersionDetailDto>(StatusCodes.Status201Created)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
@@ -141,8 +141,10 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
         }
 
         if (!hasAccess)
+        {
             return (false,
                 ApiErrorResults.Forbidden($"Missing required permission '{requiredPermission}'.", httpContext));
+        }
 
         var canQuarantine = requiredPermission == Permissions.PackageQuarantine ||
                             await rbac.HasPermissionAsync(userId, Permissions.PackageQuarantine, feed.Id,
@@ -364,23 +366,26 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
             sessionUserId, EndpointAuth.GetActorName(httpContext), false, canPublishDirectly), null);
     }
 
+    private static IEnumerable<FeedCidrTarget> ResolvePromotionCidrTargets(EndpointFilterInvocationContext context)
+    {
+        var targetSlug = context.Arguments.OfType<PromotePackageRequest>().FirstOrDefault()?.TargetFeedSlug;
+        var sourceSlug = context.HttpContext.GetRouteValue("feedSlug")?.ToString();
+
+        if (!string.IsNullOrWhiteSpace(targetSlug))
+            yield return FeedCidrTarget.BySlug(targetSlug,
+                "Client IP address is not in the target feed's allowed CIDR list.");
+
+        if (!string.IsNullOrWhiteSpace(sourceSlug))
+            yield return FeedCidrTarget.BySlug(sourceSlug,
+                "Client IP address is not in the source feed's allowed CIDR list.");
+    }
+
     private static async Task<(FeedActionActor? Actor, IResult? Denied)> AuthorizeTokenPromotionAsync(
         HttpContext httpContext,
         Feed sourceFeed,
         Feed targetFeed,
         CancellationToken ct)
     {
-        var remoteIp = httpContext.Connection.RemoteIpAddress;
-        if (targetFeed.AllowedCidrs.Length > 0 && !WinGetAuthMiddleware.IsIpAllowed(remoteIp, targetFeed.AllowedCidrs))
-            return (null,
-                ApiErrorResults.Forbidden("Client IP address is not in the target feed's allowed CIDR list.",
-                    httpContext));
-
-        if (sourceFeed.AllowedCidrs.Length > 0 && !WinGetAuthMiddleware.IsIpAllowed(remoteIp, sourceFeed.AllowedCidrs))
-            return (null,
-                ApiErrorResults.Forbidden("Client IP address is not in the source feed's allowed CIDR list.",
-                    httpContext));
-
         var targetToken = EndpointAuth.TryExtractFeedToken(httpContext);
         if (string.IsNullOrWhiteSpace(targetToken))
             return (null, ApiErrorResults.Unauthorized(ctx: httpContext));

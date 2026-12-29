@@ -1,5 +1,4 @@
 using System.Security.Claims;
-using WingKitty.Api.Middleware;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Features.Audit;
 using WingKitty.Core.Features.Feeds;
@@ -71,14 +70,6 @@ public static class EndpointAuth
         var rawToken = TryExtractFeedToken(httpContext);
         if (!string.IsNullOrWhiteSpace(rawToken))
         {
-            if (feed.AllowedCidrs.Length > 0 &&
-                !WinGetAuthMiddleware.IsIpAllowed(
-                    httpContext.Connection.RemoteIpAddress, feed.AllowedCidrs))
-            {
-                return (null, ApiErrorResults.Forbidden(
-                    "Client IP address is not in the feed's allowed CIDR list.", httpContext));
-            }
-
             var tokenService = httpContext.RequestServices.GetRequiredService<FeedTokenService>();
             var validated = await tokenService.ValidateTokenWithDetailsAsync(feed.Id, rawToken, ["feed:push"], ct);
             if (validated.IsValid)
