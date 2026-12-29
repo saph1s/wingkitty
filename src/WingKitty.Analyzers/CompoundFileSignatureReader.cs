@@ -116,6 +116,16 @@ internal static class CompoundFileSignatureReader
             ? ReadCfbEntryStream(stream, headerInfo, fat, root, extEntry, miniState)
             : null;
 
+        // Always load the MiniStream when the root storage declares one so ComputeMsiDigest can hash
+        // small (<4 KiB) MSI table/metadata streams even when \x05DigitalSignature itself is >= 4 KiB.
+        if (miniState.MiniStream is null &&
+            root.StartSector <= MaxRegSect &&
+            root.Size is > 0 and <= 64 * 1024 * 1024 &&
+            headerInfo.FirstMiniFatSector <= MaxRegSect)
+        {
+            EnsureMiniStreamLoaded(stream, headerInfo, fat, root, miniState);
+        }
+
         return new ParsedCfb(
             headerInfo.SectorSize,
             headerInfo.MiniSectorSize,
@@ -194,7 +204,10 @@ internal static class CompoundFileSignatureReader
         CfbDirEntry entry,
         MiniStreamState miniState)
     {
-        if (entry.Size <= 0)
+        if (entry.Size < 0)
+            return null;
+
+        if (entry.Size == 0)
             return [];
 
         if (entry.Size >= headerInfo.MiniStreamCutoff)
@@ -333,12 +346,16 @@ internal static class CompoundFileSignatureReader
         IncrementalHash hasher,
         ref long hashedBytes)
     {
-        if (entry.Size <= 0)
+        if (entry.Size < 0)
+            return false;
+
+        if (entry.Size == 0)
             return true;
 
-        hashedBytes += entry.Size;
-        if (hashedBytes > MaxHashedBytes)
+        if (entry.Size > MaxHashedBytes - hashedBytes)
             return false;
+
+        hashedBytes += entry.Size;
 
         if (entry.Size < cfb.MiniStreamCutoff)
         {
@@ -397,9 +414,16 @@ internal static class CompoundFileSignatureReader
             var childId = BinaryPrimitives.ReadUInt32LittleEndian(span[76..80]);
             var clsid = span[80..96].ToArray();
             var startSector = BinaryPrimitives.ReadUInt32LittleEndian(span[116..120]);
-            var size = sectorShift == 9
-                ? BinaryPrimitives.ReadUInt32LittleEndian(span[120..124])
-                : (long)BinaryPrimitives.ReadUInt64LittleEndian(span[120..128]);
+            long size;
+            if (sectorShift == 9)
+            {
+                size = BinaryPrimitives.ReadUInt32LittleEndian(span[120..124]);
+            }
+            else
+            {
+                var rawSize = BinaryPrimitives.ReadUInt64LittleEndian(span[120..128]);
+                size = rawSize > MaxHashedBytes ? -1L : (long)rawSize;
+            }
 
             list[i] = new CfbDirEntry(i, objectType, name, leftId, rightId, childId, clsid, startSector, size);
         }

@@ -16,9 +16,11 @@ public sealed class ZipBinaryAnalyzer(
     private const long MaxNestedExtractionBytes = 256L * 1024 * 1024;
     private const int MaxReportedNestedPaths = 20;
 
-    private static readonly FrozenSet<string> ActiveCompanionExtensions = new[]
+    // Fail-closed allowlist of strictly inert documentation extensions that cannot alter installer
+    // execution, assembly/SxS loading, or external MSI cabinet payloads.
+    private static readonly FrozenSet<string> InertCompanionExtensions = new[]
     {
-        ".mst", ".exe", ".dll", ".msi", ".msp", ".ps1", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".scr", ".com", ".sys",
+        ".txt", ".md",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public bool CanAnalyze(string fileName) =>
@@ -157,13 +159,14 @@ public sealed class ZipBinaryAnalyzer(
         if (primaryAuth is null)
             return null;
 
-        // Do not propagate full archive trust if unverified active companion payloads (.mst/.dll/.exe/scripts)
-        // sit alongside the primary installer, preventing unsigned transform/DLL-sideload Authenticode bypasses.
-        var hasUnverifiedActiveCompanions = allPaths.Any(path =>
+        // Fail closed: do not propagate full archive trust if ANY non-inert companion file
+        // (e.g. .cab, .mst, .config, .manifest, .dll, .exe, scripts, extensionless binaries) sits
+        // alongside the primary installer, preventing unsigned payload/config/sideload bypasses.
+        var hasUnverifiedCompanions = allPaths.Any(path =>
             !string.Equals(path, primaryNestedPath, StringComparison.OrdinalIgnoreCase) &&
-            ActiveCompanionExtensions.Contains(Path.GetExtension(path)));
+            !InertCompanionExtensions.Contains(Path.GetExtension(path)));
 
-        if (!hasUnverifiedActiveCompanions)
+        if (!hasUnverifiedCompanions)
             return primaryAuth;
 
         warnings.Add("archive_contains_unverified_companions");

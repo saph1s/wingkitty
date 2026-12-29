@@ -16,11 +16,18 @@ namespace WingKitty.Analyzers;
 public static class AuthenticodeVerifier
 {
     private const string SpcIndirectDataOid = "1.3.6.1.4.1.311.2.1.4";
+    private const string CodeSigningEkuOid = "1.3.6.1.5.5.7.3.3";
     private const string OidSha256 = "2.16.840.1.101.3.4.2.1";
     private const string OidSha384 = "2.16.840.1.101.3.4.2.2";
     private const string OidSha512 = "2.16.840.1.101.3.4.2.3";
     private const string OidSha1 = "1.3.14.3.2.26";
     private const string OidMd5 = "1.2.840.113549.2.5";
+    private const int MaxCustomRootFiles = 256;
+
+    private static readonly FrozenSet<string> SupportedCertExtensions = new[]
+    {
+        ".pem", ".crt", ".cer", ".der",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static ReadOnlySpan<byte> AppxSignatureMagic => "PKCX"u8;
     private static ReadOnlySpan<byte> AppxDigestMagic => "APPX"u8;
@@ -91,7 +98,9 @@ public static class AuthenticodeVerifier
                trimmed.StartsWith("2.16.840.1.114027.80.8.1.", StringComparison.Ordinal);
     }
 
-    public static AuthenticodeSignatureInfo VerifyPeFile(PeFile peFile)
+    public static AuthenticodeSignatureInfo VerifyPeFile(
+        PeFile peFile,
+        AuthenticodeTrustOptions? trustOptions = null)
     {
         ArgumentNullException.ThrowIfNull(peFile);
 
@@ -104,10 +113,12 @@ public static class AuthenticodeVerifier
 
         // Fail closed: PeNet must positively confirm the PE Authenticode digest matches.
         var peDigestValid = peFile.AuthenticodeInfo?.IsAuthenticodeValid == true;
-        return VerifyCmsBytes(certSpan.ToArray(), contentHashMatches: peDigestValid);
+        return VerifyCmsBytes(certSpan.ToArray(), contentHashMatches: peDigestValid, trustOptions: trustOptions);
     }
 
-    public static AuthenticodeSignatureInfo VerifyMsiFile(string filePath)
+    public static AuthenticodeSignatureInfo VerifyMsiFile(
+        string filePath,
+        AuthenticodeTrustOptions? trustOptions = null)
     {
         var digestMatches = CompoundFileSignatureReader.TryVerifyMsiAuthenticode(
             filePath,
@@ -116,7 +127,7 @@ public static class AuthenticodeVerifier
             ExtractSpcDigestBytes);
 
         return pkcs7 is { Length: > 0 }
-            ? VerifyCmsBytes(pkcs7, contentHashMatches: digestMatches)
+            ? VerifyCmsBytes(pkcs7, contentHashMatches: digestMatches, trustOptions: trustOptions)
             : NotSigned;
     }
 
@@ -124,17 +135,24 @@ public static class AuthenticodeVerifier
         ReadOnlySpan<byte> p7xBytes,
         ReadOnlySpan<byte> contentTypesXmlBytes = default,
         ReadOnlySpan<byte> blockMapXmlBytes = default,
-        ReadOnlySpan<byte> codeIntegrityCatBytes = default)
+        ReadOnlySpan<byte> codeIntegrityCatBytes = default,
+        bool blockMapContentVerified = false,
+        AuthenticodeTrustOptions? trustOptions = null)
     {
         if (p7xBytes.Length <= 4 || !p7xBytes[..4].SequenceEqual(AppxSignatureMagic))
             return NotSigned;
 
         var pkcs7 = p7xBytes[4..].ToArray();
-        var digestValid = VerifyAppxSignedDigests(pkcs7, contentTypesXmlBytes, blockMapXmlBytes, codeIntegrityCatBytes);
-        return VerifyCmsBytes(pkcs7, contentHashMatches: digestValid);
+        var digestValid = blockMapContentVerified &&
+                          VerifyAppxSignedDigests(
+                              pkcs7, contentTypesXmlBytes, blockMapXmlBytes, codeIntegrityCatBytes);
+        return VerifyCmsBytes(pkcs7, contentHashMatches: digestValid, trustOptions: trustOptions);
     }
 
-    public static AuthenticodeSignatureInfo VerifyCmsBytes(byte[] pkcs7Bytes, bool contentHashMatches = true)
+    public static AuthenticodeSignatureInfo VerifyCmsBytes(
+        byte[] pkcs7Bytes,
+        bool contentHashMatches = true,
+        AuthenticodeTrustOptions? trustOptions = null)
     {
         if (pkcs7Bytes.Length == 0)
             return NotSigned;
@@ -167,6 +185,12 @@ public static class AuthenticodeVerifier
                 var isStrongDigest = !IsWeakDigest(signer.DigestAlgorithm.Value);
                 var isValid = cmsSignatureValid && contentHashMatches && isStrongDigest;
 
+                var hasCodeSigningEku = cert is not null && HasCodeSigningEku(cert);
+                var isChainTrusted = isValid &&
+                                     cert is not null &&
+                                     hasCodeSigningEku &&
+                                     EvaluateChainTrust(cert, cms.Certificates, trustOptions);
+
                 var sigAlgOid = signer.SignatureAlgorithm.Value ?? cert?.SignatureAlgorithm.Value;
                 var isPqc = IsPostQuantumAlgorithmOid(sigAlgOid) ||
                             IsPostQuantumAlgorithmOid(cert?.PublicKey.Oid.Value);
@@ -189,7 +213,9 @@ public static class AuthenticodeVerifier
                     DigestAlgorithm: digestAlg,
                     IsPostQuantum: isPqc,
                     NotBefore: notBefore,
-                    NotAfter: notAfter);
+                    NotAfter: notAfter,
+                    IsChainTrusted: isChainTrusted,
+                    HasCodeSigningEku: hasCodeSigningEku);
             }
             finally
             {
@@ -274,58 +300,213 @@ public static class AuthenticodeVerifier
         // APPX/MSIX SpcIndirectDataContent digest starts with ASCII "APPX" followed by 4-byte tag + hash pairs:
         // AXPC (package), AXCD (central directory), AXCT ([Content_Types].xml), AXBM (AppxBlockMap.xml), AXCI (optional).
         var hashLen = GetHashByteLength(alg);
-        var minLength = 4 + 4 + hashLen;
-        if (hashLen <= 0 || digestBlob.Length < minLength || !digestBlob.AsSpan(0, 4).SequenceEqual(AppxDigestMagic))
+        var entryLen = 4 + hashLen;
+        if (hashLen <= 0 ||
+            digestBlob.Length < 4 + entryLen ||
+            (digestBlob.Length - 4) % entryLen != 0 ||
+            !digestBlob.AsSpan(0, 4).SequenceEqual(AppxDigestMagic))
+        {
             return false;
+        }
 
-        var matchedCt = false;
-        var matchedBm = false;
-
-        for (var offset = 4; offset + 4 + hashLen <= digestBlob.Length; offset += 4 + hashLen)
+        var state = new AppxDigestState(alg, contentTypesXmlBytes, blockMapXmlBytes, codeIntegrityCatBytes);
+        for (var offset = 4; offset < digestBlob.Length; offset += entryLen)
         {
             var tag = digestBlob.AsSpan(offset, 4);
             var expected = digestBlob.AsSpan(offset + 4, hashLen);
 
-            if (!VerifyAppxTagDigest(
-                    alg, tag, expected, contentTypesXmlBytes, blockMapXmlBytes, codeIntegrityCatBytes,
-                    ref matchedCt, ref matchedBm))
-            {
+            if (!VerifyAppxTagDigest(ref state, tag, expected))
                 return false;
-            }
         }
 
-        return matchedCt && matchedBm;
+        return state.MatchedCt && state.MatchedBm && (codeIntegrityCatBytes.IsEmpty || state.MatchedCi);
     }
 
     private static bool VerifyAppxTagDigest(
-        HashAlgorithmName alg,
+        ref AppxDigestState state,
         ReadOnlySpan<byte> tag,
-        ReadOnlySpan<byte> expected,
-        ReadOnlySpan<byte> contentTypesXmlBytes,
-        ReadOnlySpan<byte> blockMapXmlBytes,
-        ReadOnlySpan<byte> codeIntegrityCatBytes,
-        ref bool matchedCt,
-        ref bool matchedBm)
+        ReadOnlySpan<byte> expected)
     {
         if (tag.SequenceEqual("AXCT"u8))
         {
-            matchedCt = CryptographicOperations.FixedTimeEquals(ComputeHash(alg, contentTypesXmlBytes), expected);
-            return matchedCt;
+            state.MatchedCt = CryptographicOperations.FixedTimeEquals(
+                ComputeHash(state.Algorithm, state.ContentTypesXml), expected);
+            return state.MatchedCt;
         }
 
         if (tag.SequenceEqual("AXBM"u8))
         {
-            matchedBm = CryptographicOperations.FixedTimeEquals(ComputeHash(alg, blockMapXmlBytes), expected);
-            return matchedBm;
+            state.MatchedBm = CryptographicOperations.FixedTimeEquals(
+                ComputeHash(state.Algorithm, state.BlockMapXml), expected);
+            return state.MatchedBm;
         }
 
         if (tag.SequenceEqual("AXCI"u8))
         {
-            return !codeIntegrityCatBytes.IsEmpty &&
-                   CryptographicOperations.FixedTimeEquals(ComputeHash(alg, codeIntegrityCatBytes), expected);
+            state.MatchedCi = !state.CodeIntegrityCat.IsEmpty &&
+                              CryptographicOperations.FixedTimeEquals(
+                                  ComputeHash(state.Algorithm, state.CodeIntegrityCat), expected);
+            return state.MatchedCi;
         }
 
-        return true;
+        // AXPC / AXCD are covered end-to-end by full AppxBlockMap.xml archive verification performed by caller;
+        // fail closed on any unknown digest tag.
+        return tag.SequenceEqual("AXPC"u8) || tag.SequenceEqual("AXCD"u8);
+    }
+
+    private ref struct AppxDigestState(
+        HashAlgorithmName algorithm,
+        ReadOnlySpan<byte> contentTypesXml,
+        ReadOnlySpan<byte> blockMapXml,
+        ReadOnlySpan<byte> codeIntegrityCat)
+    {
+        public HashAlgorithmName Algorithm { get; } = algorithm;
+        public ReadOnlySpan<byte> ContentTypesXml { get; } = contentTypesXml;
+        public ReadOnlySpan<byte> BlockMapXml { get; } = blockMapXml;
+        public ReadOnlySpan<byte> CodeIntegrityCat { get; } = codeIntegrityCat;
+        public bool MatchedCt { get; set; }
+        public bool MatchedBm { get; set; }
+        public bool MatchedCi { get; set; }
+    }
+
+    private static bool HasCodeSigningEku(X509Certificate2 cert) =>
+        cert.Extensions
+            .OfType<X509EnhancedKeyUsageExtension>()
+            .Any(ext => ext.EnhancedKeyUsages
+                .Cast<Oid>()
+                .Any(oid => string.Equals(oid.Value, CodeSigningEkuOid, StringComparison.Ordinal)));
+
+    private static bool EvaluateChainTrust(
+        X509Certificate2 cert,
+        X509Certificate2Collection embeddedCerts,
+        AuthenticodeTrustOptions? trustOptions)
+    {
+        var checkRevocation = trustOptions?.CheckCertificateRevocation == true;
+        if (TryBuildChain(cert, embeddedCerts, customRoots: null, checkRevocation))
+            return true;
+
+        var configuredPaths = trustOptions?.TrustedRootCertificatePaths;
+        if (configuredPaths is not { Count: > 0 })
+            return false;
+
+        var customRoots = LoadTrustedRootCertificates(configuredPaths);
+        try
+        {
+            return customRoots.Count > 0 && TryBuildChain(cert, embeddedCerts, customRoots, checkRevocation);
+        }
+        finally
+        {
+            foreach (var root in customRoots)
+                root.Dispose();
+        }
+    }
+
+    private static bool TryBuildChain(
+        X509Certificate2 cert,
+        X509Certificate2Collection embeddedCerts,
+        X509Certificate2Collection? customRoots,
+        bool checkRevocation)
+    {
+        try
+        {
+            using var chain = new X509Chain();
+            chain.ChainPolicy.RevocationMode = checkRevocation
+                ? X509RevocationMode.Online
+                : X509RevocationMode.NoCheck;
+            chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
+            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+            chain.ChainPolicy.ApplicationPolicy.Add(new Oid(CodeSigningEkuOid));
+
+            foreach (var extra in embeddedCerts)
+                chain.ChainPolicy.ExtraStore.Add(extra);
+
+            if (customRoots is not null)
+            {
+                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                chain.ChainPolicy.CustomTrustStore.AddRange(customRoots);
+            }
+            else
+            {
+                chain.ChainPolicy.TrustMode = X509ChainTrustMode.System;
+            }
+
+            return chain.Build(cert);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    private static X509Certificate2Collection LoadTrustedRootCertificates(IReadOnlyList<string> paths)
+    {
+        var roots = new X509Certificate2Collection();
+        var loadedFiles = 0;
+
+        foreach (var rawPath in paths.Where(p => !string.IsNullOrWhiteSpace(p)))
+        {
+            if (loadedFiles >= MaxCustomRootFiles)
+                break;
+
+            var trimmed = rawPath.Trim();
+            if (Directory.Exists(trimmed))
+            {
+                foreach (var file in EnumerateCertFiles(trimmed))
+                {
+                    if (loadedFiles >= MaxCustomRootFiles)
+                        break;
+
+                    TryImportRootCertificateFile(file, roots);
+                    loadedFiles++;
+                }
+            }
+            else if (File.Exists(trimmed))
+            {
+                TryImportRootCertificateFile(trimmed, roots);
+                loadedFiles++;
+            }
+        }
+
+        return roots;
+    }
+
+    private static IEnumerable<string> EnumerateCertFiles(string directoryPath)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(directoryPath)
+                .Where(f => SupportedCertExtensions.Contains(Path.GetExtension(f)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static void TryImportRootCertificateFile(string filePath, X509Certificate2Collection target)
+    {
+        try
+        {
+            var before = target.Count;
+            target.ImportFromPemFile(filePath);
+            if (target.Count > before)
+                return;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException
+                                       or ArgumentException)
+        {
+            // Fall through to binary DER/PKCS7 loading below
+        }
+
+        try
+        {
+            var cert = X509CertificateLoader.LoadCertificateFromFile(filePath);
+            target.Add(cert);
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            // Ignore unreadable or malformed non-certificate files
+        }
     }
 
     private static HashAlgorithmName? ExtractSpcDigestAlgorithm(byte[] pkcs7Bytes) =>

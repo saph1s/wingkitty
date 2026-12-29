@@ -1,5 +1,9 @@
 namespace WingKitty.Analyzers;
 
+public sealed record AuthenticodeTrustOptions(
+    IReadOnlyList<string>? TrustedRootCertificatePaths = null,
+    bool CheckCertificateRevocation = false);
+
 public sealed record AuthenticodeSignatureInfo(
     bool IsSigned,
     bool IsCryptographicallyValid,
@@ -10,7 +14,9 @@ public sealed record AuthenticodeSignatureInfo(
     string? DigestAlgorithm,
     bool IsPostQuantum,
     DateTimeOffset? NotBefore,
-    DateTimeOffset? NotAfter);
+    DateTimeOffset? NotAfter,
+    bool IsChainTrusted = false,
+    bool HasCodeSigningEku = false);
 
 public sealed record BinaryAnalysisResult(
     string DetectedInstallerType,

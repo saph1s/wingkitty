@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Formats.Asn1;
+using System.Security.Cryptography;
 using PeNet;
 using PeNet.FileParser;
 using PeNet.Header.Pe;
@@ -11,7 +13,7 @@ namespace WingKitty.Analyzers;
 /// detects architecture, version resources, installer framework (Inno Setup, NSIS, WiX Burn, Squirrel),
 /// embedded PNG icons, and Linux-native Authenticode signature verification.
 /// </summary>
-public sealed class PeBinaryAnalyzer : IBinaryAnalyzer
+public sealed class PeBinaryAnalyzer(AuthenticodeTrustOptions? trustOptions = null) : IBinaryAnalyzer
 {
     private const int MaxIconBytes = 256 * 1024;
     private const int SignatureScanBytes = 2 * 1024 * 1024;
@@ -46,8 +48,9 @@ public sealed class PeBinaryAnalyzer : IBinaryAnalyzer
                 Warnings: ["invalid_pe_header"]);
         }
 
+        var warnings = new List<string>();
         var architecture = MapArchitecture(peFile.ImageNtHeaders?.FileHeader.Machine);
-        var stringTable = SelectStringTable(peFile.Resources?.VsVersionInfo?.StringFileInfo?.StringTable);
+        var stringTable = TryReadVersionStringTable(peFile, warnings);
 
         var productName = CleanValue(stringTable?.ProductName)
                           ?? CleanValue(stringTable?.FileDescription);
@@ -57,10 +60,9 @@ public sealed class PeBinaryAnalyzer : IBinaryAnalyzer
 
         var (installerType, silentSwitch) = await DetectInstallerFrameworkAsync(
             filePath, peFile, stringTable, cancellationToken);
-        var authenticode = AuthenticodeVerifier.VerifyPeFile(peFile);
+        var authenticode = TryVerifyPeAuthenticode(peFile, trustOptions, warnings);
         var iconPng = ExtractLargestPngIcon(peFile);
 
-        var warnings = new List<string>();
         if (!authenticode.IsSigned)
             warnings.Add("unsigned_binary");
         else if (!authenticode.IsCryptographicallyValid)
@@ -92,6 +94,48 @@ public sealed class PeBinaryAnalyzer : IBinaryAnalyzer
             MachineType.Arm or MachineType.ArmNt => "arm",
             _ => null,
         };
+
+    private static StringTable? TryReadVersionStringTable(PeFile peFile, List<string> warnings)
+    {
+        try
+        {
+            return SelectStringTable(peFile.Resources?.VsVersionInfo?.StringFileInfo?.StringTable);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException or InvalidOperationException
+                                       or OverflowException or IOException or FormatException)
+        {
+            warnings.Add("corrupt_pe_resources");
+            return null;
+        }
+    }
+
+    private static AuthenticodeSignatureInfo TryVerifyPeAuthenticode(
+        PeFile peFile,
+        AuthenticodeTrustOptions? trustOptions,
+        List<string> warnings)
+    {
+        try
+        {
+            return AuthenticodeVerifier.VerifyPeFile(peFile, trustOptions);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException or InvalidOperationException
+                                       or OverflowException or IOException or FormatException or CryptographicException
+                                       or AsnContentException)
+        {
+            warnings.Add("corrupt_pe_authenticode");
+            return new AuthenticodeSignatureInfo(
+                IsSigned: true,
+                IsCryptographicallyValid: false,
+                Subject: null,
+                Issuer: null,
+                Thumbprint: null,
+                SignatureAlgorithmOid: null,
+                DigestAlgorithm: null,
+                IsPostQuantum: false,
+                NotBefore: null,
+                NotAfter: null);
+        }
+    }
 
     private static StringTable? SelectStringTable(StringTable[]? tables)
     {

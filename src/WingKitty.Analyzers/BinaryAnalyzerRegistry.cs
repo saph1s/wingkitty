@@ -8,11 +8,11 @@ public sealed class BinaryAnalyzerRegistry
 {
     private readonly IReadOnlyList<IBinaryAnalyzer> _analyzers;
 
-    public BinaryAnalyzerRegistry()
+    public BinaryAnalyzerRegistry(AuthenticodeTrustOptions? trustOptions = null)
     {
-        var msi = new MsiBinaryAnalyzer();
-        var msix = new MsixBinaryAnalyzer();
-        var pe = new PeBinaryAnalyzer();
+        var msi = new MsiBinaryAnalyzer(trustOptions);
+        var msix = new MsixBinaryAnalyzer(trustOptions);
+        var pe = new PeBinaryAnalyzer(trustOptions);
         var zip = new ZipBinaryAnalyzer(msi, msix, pe);
         var font = new FontBinaryAnalyzer();
         _analyzers = [msi, msix, pe, zip, font];

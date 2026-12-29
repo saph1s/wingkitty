@@ -9,7 +9,7 @@ namespace WingKitty.Analyzers;
 /// invoked directly via <see cref="ProcessStartInfo.ArgumentList"/> (never via a shell) with a strict timeout,
 /// combined with native OLE/CFBF <c>\u0005DigitalSignature</c> Authenticode verification.
 /// </summary>
-public sealed class MsiBinaryAnalyzer : IBinaryAnalyzer
+public sealed class MsiBinaryAnalyzer(AuthenticodeTrustOptions? trustOptions = null) : IBinaryAnalyzer
 {
     private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(15);
     private const int MaxOutputChars = 4 * 1024 * 1024;
@@ -44,7 +44,7 @@ public sealed class MsiBinaryAnalyzer : IBinaryAnalyzer
                 architecture = ParseSumInfoArchitecture(sumInfoResult.StdOut);
         }
 
-        var authenticode = AuthenticodeVerifier.VerifyMsiFile(fullPath);
+        var authenticode = AuthenticodeVerifier.VerifyMsiFile(fullPath, trustOptions);
         if (!authenticode.IsSigned)
             warnings.Add("unsigned_binary");
         else if (!authenticode.IsCryptographicallyValid)
