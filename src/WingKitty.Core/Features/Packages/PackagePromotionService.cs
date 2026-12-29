@@ -34,8 +34,10 @@ public sealed class PackagePromotionService(
             throw new ArgumentException("Source and target feeds must be different.");
 
         if (sourceFeed.FeedType == FeedType.Virtual)
+        {
             throw new InvalidOperationException(
                 "Cannot promote directly from a Virtual feed. Promote from its source feed instead.");
+        }
 
         if (targetFeed.FeedType == FeedType.Virtual)
             throw new InvalidOperationException("Cannot promote packages into a Virtual feed.");

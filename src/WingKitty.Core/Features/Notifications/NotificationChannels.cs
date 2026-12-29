@@ -65,8 +65,10 @@ internal static partial class NotificationChannelHelpers
         CancellationToken cancellationToken)
     {
         if (options.Network.AirGap)
+        {
             throw new InvalidOperationException(
                 "Outbound HTTP notifications are disabled while AirGap mode is enabled.");
+        }
 
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
@@ -92,8 +94,10 @@ internal static partial class NotificationChannelHelpers
             : await Dns.GetHostAddressesAsync(host, cancellationToken);
 
         if (addresses.Length == 0)
+        {
             throw new InvalidOperationException(
                 $"Notification target host '{host}' did not resolve to any IP address.");
+        }
 
         if (!options.Notifications.AllowPrivateNetworkWebhooks && addresses.Any(IsBlockedNetworkAddress))
         {
@@ -113,8 +117,10 @@ internal static partial class NotificationChannelHelpers
             {
                 var opt = optionsAccessor.Value;
                 if (opt.Network.AirGap)
+                {
                     throw new InvalidOperationException(
                         "Outbound HTTP notifications are disabled while AirGap mode is enabled.");
+                }
 
                 var addresses = await ResolveAndValidateHostAddressesAsync(
                     context.DnsEndPoint.Host, opt, cancellationToken);
@@ -273,8 +279,10 @@ public sealed class GenericWebhookChannel(
 
         var secret = NotificationChannelHelpers.OptionalField(cfg, "secret");
         if (!string.IsNullOrEmpty(secret))
+        {
             headers["X-WingKitty-Signature-256"] =
                 $"sha256={NotificationChannelHelpers.ComputeHmacSha256Hex(secret, payload)}";
+        }
 
         var customHeaderName = NotificationChannelHelpers.OptionalField(cfg, "customHeaderName");
         var customHeaderValue = NotificationChannelHelpers.OptionalField(cfg, "customHeaderValue");

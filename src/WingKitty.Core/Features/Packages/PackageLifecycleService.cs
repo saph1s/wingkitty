@@ -85,8 +85,10 @@ public sealed class PackageLifecycleService(
                          $"Package version '{packageIdentifier}@{version}' was not found.");
 
         if (entity.IsPinned)
+        {
             throw new InvalidOperationException(
                 $"Version '{trimmedVersion}' is pinned and cannot be deleted until unpinned.");
+        }
 
         if (feed.IsImmutable && WasEverPublished(entity))
         {

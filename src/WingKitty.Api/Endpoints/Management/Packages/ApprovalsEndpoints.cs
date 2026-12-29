@@ -63,8 +63,10 @@ public sealed class ApprovalsEndpoints : IEndpointModule
             await rbac.HasPermissionAsync(userId.Value, Permissions.PackageApprove, feed.Id, packageIdentifier, ct) ||
             await rbac.HasPermissionAsync(userId.Value, Permissions.FeedManage, feed.Id, packageIdentifier, ct);
         if (!canReview)
+        {
             return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.PackageApprove}'.",
                 httpContext);
+        }
 
         var detail = await approvalsService.GetReviewDetailAsync(feed, packageIdentifier, version, ct);
         return detail is null

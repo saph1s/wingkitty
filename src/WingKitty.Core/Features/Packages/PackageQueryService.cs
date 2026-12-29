@@ -366,8 +366,10 @@ public sealed class PackageQueryService(AppDbContext db)
         CancellationToken cancellationToken = default)
     {
         if (feed.FeedType != FeedType.Virtual)
+        {
             return await GetVersionDetailAsync(feed.Id, packageIdentifier, version, includeUnpublished,
                 cancellationToken);
+        }
 
         var resolvedFeedId =
             await ResolveVirtualPackageFeedIdAsync(feed.Id, packageIdentifier.Trim(), cancellationToken);
