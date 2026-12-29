@@ -105,6 +105,9 @@ public sealed partial class WingKittyExceptionHandler(ILogger<WingKittyException
             UnauthorizedAccessException ex => (StatusCodes.Status403Forbidden, "forbidden", ex.Message),
             KeyNotFoundException ex => (StatusCodes.Status404NotFound, "not_found", ex.Message),
             InvalidOperationException ex => (StatusCodes.Status409Conflict, "conflict", ex.Message),
+            DbUpdateConcurrencyException =>
+                (StatusCodes.Status409Conflict, "conflict",
+                    "The resource was modified concurrently by another request. Refresh and try again."),
             DbUpdateException { InnerException: PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } } =>
                 (StatusCodes.Status409Conflict, "conflict", "A conflicting resource with the same key already exists."),
             DbUpdateException

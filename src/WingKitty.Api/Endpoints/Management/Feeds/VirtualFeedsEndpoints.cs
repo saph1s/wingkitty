@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using WingKitty.Api.Infrastructure;
+using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
 using WingKitty.Core.Features.Rbac;
@@ -95,9 +96,9 @@ public sealed class VirtualFeedsEndpoints : IEndpointModule
             return denied;
 
         // Prevent cross-feed privilege escalation: caller must have FeedRead on every target feed,
-        // and FeedManage on any private target feed being attached to a public/anonymous Virtual feed.
+        // and FeedManage on any restricted target feed (non-anonymous, non-public auth, or CIDR-restricted)
+        // to avoid two-step visibility escalation or token/CIDR boundary bypasses via the Virtual feed.
         var targetFeeds = await virtualFeedService.ResolveTargetFeedsAsync(request.TargetFeedSlugs, ct);
-        var virtualIsPublicOrAnon = feed.AllowAnonymousCatalog || feed.AuthMode == FeedAuthMode.InternalPublic;
 
         foreach (var target in targetFeeds)
         {
@@ -110,15 +111,14 @@ public sealed class VirtualFeedsEndpoints : IEndpointModule
                     httpContext);
             }
 
-            var targetIsPrivate = !target.AllowAnonymousCatalog && target.AuthMode != FeedAuthMode.InternalPublic;
-            if (virtualIsPublicOrAnon && targetIsPrivate)
+            if (IsRestrictedTargetFeed(target))
             {
                 var canManageTarget = await rbac.HasPermissionAsync(
                     userId.Value, Permissions.FeedManage, target.Id, null, ct);
                 if (!canManageTarget)
                 {
                     return ApiErrorResults.Forbidden(
-                        $"Attaching private feed '{target.Slug}' to public/anonymous virtual feed '{feed.Slug}' requires '{Permissions.FeedManage}' on '{target.Slug}'.",
+                        $"Attaching restricted feed '{target.Slug}' to virtual feed '{feed.Slug}' requires '{Permissions.FeedManage}' on '{target.Slug}'.",
                         httpContext);
                 }
             }
@@ -135,4 +135,9 @@ public sealed class VirtualFeedsEndpoints : IEndpointModule
 
         return Results.Ok(updated);
     }
+
+    internal static bool IsRestrictedTargetFeed(Feed target) =>
+        !target.AllowAnonymousCatalog ||
+        target.AuthMode != FeedAuthMode.InternalPublic ||
+        target.AllowedCidrs.Length > 0;
 }

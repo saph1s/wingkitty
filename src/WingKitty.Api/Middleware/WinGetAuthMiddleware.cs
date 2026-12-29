@@ -34,6 +34,7 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
     public async Task InvokeAsync(
         HttpContext context,
         AppDbContext db,
+        FeedService feedService,
         FeedTokenService tokenService,
         HybridCache cache)
     {
@@ -54,6 +55,15 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
         }
 
         var normalizedSlug = feedSlug.ToLowerInvariant();
+        // Check the compact catalog snapshot before per-feed HybridCache lookup so unauthenticated
+        // requests with random nonexistent slugs cannot pollute cache memory with negative entries.
+        if (!await feedService.FeedSlugExistsCachedAsync(normalizedSlug, context.RequestAborted))
+        {
+            await WriteWinGetErrorAsync(context, StatusCodes.Status404NotFound,
+                $"Source feed '{feedSlug}' was not found.");
+            return;
+        }
+
         var feed = await cache.GetOrCreateAsync(
             $"wg:feed:{normalizedSlug}",
             normalizedSlug,

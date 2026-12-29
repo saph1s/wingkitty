@@ -1,4 +1,6 @@
 using WingKitty.Api.Infrastructure;
+using WingKitty.Core.Data.Entities;
+using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
 using WingKitty.Core.Features.Rbac;
 using WingKitty.Core.Security;
@@ -134,10 +136,29 @@ public sealed class FeedsEndpoints : IEndpointModule
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
 
-        var (_, denied) = await EndpointAuth.RequireFeedPermissionAsync(
+        var (userId, denied) = await EndpointAuth.RequireFeedPermissionAsync(
             httpContext, rbac, feed, Permissions.FeedManage, null, ct);
         if (denied is not null)
             return denied;
+
+        // Prevent two-step privilege escalation on Virtual feeds: relaxing visibility, auth mode,
+        // or CIDR allowlists requires FeedManage on every attached restricted member feed.
+        if (feed.FeedType == FeedType.Virtual && IsRelaxingVirtualFeedPolicy(feed, request))
+        {
+            var virtualFeedService = httpContext.RequestServices.GetRequiredService<VirtualFeedService>();
+            var members = await virtualFeedService.GetAttachedMemberFeedsAsync(feed.Id, ct);
+            foreach (var member in members.Where(VirtualFeedsEndpoints.IsRestrictedTargetFeed))
+            {
+                var canManageMember = await rbac.HasPermissionAsync(
+                    userId, Permissions.FeedManage, member.Id, null, ct);
+                if (!canManageMember)
+                {
+                    return ApiErrorResults.Forbidden(
+                        $"Relaxing access policy on virtual feed '{feed.Slug}' requires '{Permissions.FeedManage}' on attached restricted feed '{member.Slug}'.",
+                        httpContext);
+                }
+            }
+        }
 
         var updated = await feedService.UpdateFeedAsync(
             feedSlug,
@@ -187,5 +208,24 @@ public sealed class FeedsEndpoints : IEndpointModule
         await feedService.DeleteFeedAsync(feedSlug, ct);
         await EndpointAuth.RecordAuditAsync(httpContext, "feed.deleted", "Feed", feed.Slug, ct: ct);
         return Results.NoContent();
+    }
+
+    private static bool IsRelaxingVirtualFeedPolicy(Feed existing, UpdateFeedRequest request)
+    {
+        if (!existing.AllowAnonymousCatalog && request.AllowAnonymousCatalog)
+            return true;
+
+        if (existing.AuthMode != FeedAuthMode.InternalPublic && request.AuthMode == FeedAuthMode.InternalPublic)
+            return true;
+
+        var incomingCidrs = FeedService.ValidateAndNormalizeCidrs(request.AllowedCidrs);
+        if (existing.AllowedCidrs.Length == 0)
+            return false;
+
+        if (incomingCidrs.Length == 0)
+            return true;
+
+        var existingSet = existing.AllowedCidrs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return incomingCidrs.Any(c => !existingSet.Contains(c));
     }
 }

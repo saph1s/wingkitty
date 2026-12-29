@@ -303,21 +303,35 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
             actorNameOverride: actor.ActorName,
             ct: ct);
 
+        var promotionMetadata = new Dictionary<string, string>
+        {
+            ["SourceFeed"] = sourceFeed.Slug,
+            ["TargetFeed"] = targetFeed.Slug,
+            ["Package"] = promoted.PackageIdentifier,
+            ["Version"] = promoted.Version,
+            ["Status"] = promoted.Status.ToString(),
+        };
+
         await EndpointAuth.DispatchNotificationAsync(
             httpContext,
             NotificationEventTypes.PackagePromoted,
             $"{promoted.PackageIdentifier} {promoted.Version} promoted: {sourceFeed.Slug} -> {targetFeed.Slug}",
             $"Promoted by {actor.ActorName}. Target status: {promoted.Status}.",
             targetFeed.Id,
-            new Dictionary<string, string>
-            {
-                ["SourceFeed"] = sourceFeed.Slug,
-                ["TargetFeed"] = targetFeed.Slug,
-                ["Package"] = promoted.PackageIdentifier,
-                ["Version"] = promoted.Version,
-                ["Status"] = promoted.Status.ToString(),
-            },
+            promotionMetadata,
             ct);
+
+        if (promoted.Status == PackageVersionStatus.PendingApproval)
+        {
+            await EndpointAuth.DispatchNotificationAsync(
+                httpContext,
+                NotificationEventTypes.PackagePendingApproval,
+                $"{promoted.PackageIdentifier} {promoted.Version} awaiting approval in {targetFeed.Slug}",
+                $"Promoted from '{sourceFeed.Slug}' by {actor.ActorName} and requires review before publishing.",
+                targetFeed.Id,
+                promotionMetadata,
+                ct);
+        }
 
         return Results.Created(
             $"/api/v1/feeds/{targetFeed.Slug}/packages/{Uri.EscapeDataString(promoted.PackageIdentifier)}/versions/{Uri.EscapeDataString(promoted.Version)}",

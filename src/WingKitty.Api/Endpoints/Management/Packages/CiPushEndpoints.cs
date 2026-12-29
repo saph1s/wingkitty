@@ -151,9 +151,14 @@ public sealed class CiPushEndpoints : IEndpointModule
         var needsRepackage = request.Transforms is { Count: > 0 } || request.CompanionFiles is { Count: > 0 };
         var analysisService = httpContext.RequestServices.GetRequiredService<BlobAnalysisService>();
 
-        // Analyze primary binary BEFORE writing a repackaged CAS ZIP so per-package RBAC runs first.
+        // Avoid persisting extracted icon blobs before package-prefix RBAC runs when packageIdentifier is inferred.
+        var needsInferredRbacCheck = string.IsNullOrWhiteSpace(request.PackageIdentifier) &&
+                                     initialActor.UserId.HasValue;
         var primaryAnalysis = await analysisService.AnalyzeBlobAsync(
-            primaryBlobSha, persistIconBlob: !needsRepackage, cancellationToken: ct);
+            primaryBlobSha,
+            persistIconBlob: !needsRepackage && !needsInferredRbacCheck,
+            requiredFeedId: feed.Id,
+            cancellationToken: ct);
 
         var packageId = FirstNonEmpty(request.PackageIdentifier, primaryAnalysis.SuggestedPackageIdentifier)
                         ?? throw new ArgumentException(
@@ -161,17 +166,22 @@ public sealed class CiPushEndpoints : IEndpointModule
 
         // Re-check per-package RBAC and capture the narrowed CanPublishDirectly when identifier was inferred.
         var actor = initialActor;
-        if (string.IsNullOrWhiteSpace(request.PackageIdentifier) && actor.UserId.HasValue)
+        if (needsInferredRbacCheck)
         {
             var (pkgActor, pkgDenied) = await EndpointAuth.RequireFeedPushAccessAsync(httpContext, feed, packageId, ct);
             if (pkgDenied is not null)
                 return pkgDenied;
 
             actor = pkgActor!;
+            if (!needsRepackage)
+            {
+                primaryAnalysis = await analysisService.AnalyzeBlobAsync(
+                    primaryBlobSha, persistIconBlob: true, requiredFeedId: feed.Id, cancellationToken: ct);
+            }
         }
 
         var payload = await PrepareBinaryPayloadAsync(
-            httpContext, request, primaryBlobSha, primaryAnalysis, needsRepackage, ct);
+            httpContext, feed.Id, request, primaryBlobSha, primaryAnalysis, needsRepackage, ct);
 
         var publishCmd = BuildPublishCommand(request, packageId, payload);
 
@@ -197,6 +207,7 @@ public sealed class CiPushEndpoints : IEndpointModule
 
     private static async Task<PreparedCiPayload> PrepareBinaryPayloadAsync(
         HttpContext httpContext,
+        Guid feedId,
         CiPushPackageRequest request,
         string primaryBlobSha,
         BlobAnalysisResponse primaryAnalysis,
@@ -216,6 +227,7 @@ public sealed class CiPushEndpoints : IEndpointModule
         var repackager = httpContext.RequestServices.GetRequiredService<MsiRepackageService>();
         var repackaged = await repackager.RepackageAsync(
             new MsiRepackageCommand(
+                feedId,
                 primaryBlobSha,
                 request.PrimaryFileName,
                 (request.Transforms ?? []).Select(t => new RepackageBlobReference(t.BlobSha256, t.RelativePath))
@@ -242,6 +254,8 @@ public sealed class CiPushEndpoints : IEndpointModule
                     IsPostQuantum = auth.IsPostQuantum,
                     NotBefore = auth.NotBefore,
                     NotAfter = auth.NotAfter,
+                    IsChainTrusted = false,
+                    HasCodeSigningEku = auth.HasCodeSigningEku,
                 },
             };
         }
@@ -333,6 +347,9 @@ public sealed class CiPushEndpoints : IEndpointModule
             new { status = created.Status.ToString() },
             actorNameOverride: actorName,
             ct: ct);
+
+        if (created.Status is not (PackageVersionStatus.Published or PackageVersionStatus.PendingApproval))
+            return;
 
         var eventType = created.Status == PackageVersionStatus.PendingApproval
             ? NotificationEventTypes.PackagePendingApproval

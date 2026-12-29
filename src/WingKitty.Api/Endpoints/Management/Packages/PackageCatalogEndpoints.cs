@@ -195,30 +195,39 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             canPublishDirectly: canPublish,
             ct);
 
+        var auditAction = created.Status switch
+        {
+            PackageVersionStatus.Published => "package.published",
+            PackageVersionStatus.PendingApproval => "package.submitted_for_approval",
+            _ => "package.draft_created",
+        };
         await EndpointAuth.RecordAuditAsync(
             httpContext,
-            "package.published",
+            auditAction,
             "PackageVersion",
             $"{feed.Slug}/{created.PackageIdentifier}@{created.Version}",
             new { status = created.Status.ToString() },
             ct: ct);
 
-        await EndpointAuth.DispatchNotificationAsync(
-            httpContext,
-            created.Status == PackageVersionStatus.PendingApproval
-                ? NotificationEventTypes.PackagePendingApproval
-                : NotificationEventTypes.PackagePublished,
-            $"{created.PackageIdentifier} {created.Version} ({created.Status})",
-            $"Published to feed '{feed.Slug}' by {EndpointAuth.GetActorName(httpContext)}.",
-            feed.Id,
-            new Dictionary<string, string>
-            {
-                ["Feed"] = feed.Slug,
-                ["Package"] = created.PackageIdentifier,
-                ["Version"] = created.Version,
-                ["Status"] = created.Status.ToString(),
-            },
-            ct);
+        if (created.Status is PackageVersionStatus.Published or PackageVersionStatus.PendingApproval)
+        {
+            await EndpointAuth.DispatchNotificationAsync(
+                httpContext,
+                created.Status == PackageVersionStatus.PendingApproval
+                    ? NotificationEventTypes.PackagePendingApproval
+                    : NotificationEventTypes.PackagePublished,
+                $"{created.PackageIdentifier} {created.Version} ({created.Status})",
+                $"Published to feed '{feed.Slug}' by {EndpointAuth.GetActorName(httpContext)}.",
+                feed.Id,
+                new Dictionary<string, string>
+                {
+                    ["Feed"] = feed.Slug,
+                    ["Package"] = created.PackageIdentifier,
+                    ["Version"] = created.Version,
+                    ["Status"] = created.Status.ToString(),
+                },
+                ct);
+        }
 
         return Results.Created(
             $"/api/v1/feeds/{feed.Slug}/packages/{Uri.EscapeDataString(created.PackageIdentifier)}/versions/{Uri.EscapeDataString(created.Version)}",
@@ -274,22 +283,25 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
             new { status = created.Status.ToString(), fileCount = request.Files.Count },
             ct: ct);
 
-        await EndpointAuth.DispatchNotificationAsync(
-            httpContext,
-            created.Status == PackageVersionStatus.PendingApproval
-                ? NotificationEventTypes.PackagePendingApproval
-                : NotificationEventTypes.PackagePublished,
-            $"{created.PackageIdentifier} {created.Version} imported to {feed.Slug}",
-            $"YAML manifest imported by {EndpointAuth.GetActorName(httpContext)}. Status: {created.Status}.",
-            feed.Id,
-            new Dictionary<string, string>
-            {
-                ["Feed"] = feed.Slug,
-                ["Package"] = created.PackageIdentifier,
-                ["Version"] = created.Version,
-                ["Status"] = created.Status.ToString(),
-            },
-            ct);
+        if (created.Status is PackageVersionStatus.Published or PackageVersionStatus.PendingApproval)
+        {
+            await EndpointAuth.DispatchNotificationAsync(
+                httpContext,
+                created.Status == PackageVersionStatus.PendingApproval
+                    ? NotificationEventTypes.PackagePendingApproval
+                    : NotificationEventTypes.PackagePublished,
+                $"{created.PackageIdentifier} {created.Version} imported to {feed.Slug}",
+                $"YAML manifest imported by {EndpointAuth.GetActorName(httpContext)}. Status: {created.Status}.",
+                feed.Id,
+                new Dictionary<string, string>
+                {
+                    ["Feed"] = feed.Slug,
+                    ["Package"] = created.PackageIdentifier,
+                    ["Version"] = created.Version,
+                    ["Status"] = created.Status.ToString(),
+                },
+                ct);
+        }
 
         return Results.Created(
             $"/api/v1/feeds/{feed.Slug}/packages/{Uri.EscapeDataString(created.PackageIdentifier)}/versions/{Uri.EscapeDataString(created.Version)}",

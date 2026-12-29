@@ -40,11 +40,11 @@ public sealed class UploadsEndpoints : IEndpointModule
     public void MapEndpoints(IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v1/uploads")
-            .WithTags("Uploads")
-            .RequireFeedTokenCidr(ResolveUploadCidrTargets);
+            .WithTags("Uploads");
 
         group.MapPost("/init", InitUploadAsync)
             .WithName("InitChunkedUpload")
+            .RequireFeedTokenCidr(ResolveInitUploadCidrTargets)
             .Produces<InitUploadResult>(StatusCodes.Status201Created)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
@@ -52,12 +52,14 @@ public sealed class UploadsEndpoints : IEndpointModule
 
         group.MapGet("/{uploadId:guid}", GetUploadStatusAsync)
             .WithName("GetChunkedUploadStatus")
+            .RequireFeedTokenCidr(ResolveUploadSessionCidrTargets)
             .Produces<UploadSessionStatusResult>(StatusCodes.Status200OK)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
             .Produces<ApiErrorResponse>(StatusCodes.Status404NotFound);
 
         group.MapPut("/{uploadId:guid}/parts/{partNumber:int}", UploadPartAsync)
             .WithName("UploadChunkPart")
+            .RequireFeedTokenCidr(ResolveUploadSessionCidrTargets)
             .WithMetadata(new DisableRequestSizeLimitAttribute())
             .Produces<MultipartPartResult>(StatusCodes.Status200OK)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
@@ -66,6 +68,7 @@ public sealed class UploadsEndpoints : IEndpointModule
 
         group.MapPost("/{uploadId:guid}/complete", CompleteUploadAsync)
             .WithName("CompleteChunkedUpload")
+            .RequireFeedTokenCidr(ResolveUploadSessionCidrTargets)
             .Produces<CompleteUploadResult>(StatusCodes.Status200OK)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
@@ -73,11 +76,13 @@ public sealed class UploadsEndpoints : IEndpointModule
 
         group.MapDelete("/{uploadId:guid}", AbortUploadAsync)
             .WithName("AbortChunkedUpload")
+            .RequireFeedTokenCidr(ResolveUploadSessionCidrTargets)
             .Produces(StatusCodes.Status204NoContent)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized);
 
         group.MapPost("/blobs/{sha256}/analyze", AnalyzeBlobAsync)
             .WithName("AnalyzeUploadedBlob")
+            .RequireFeedTokenCidr(ResolveAnalyzeBlobCidrTargets)
             .Produces<BlobAnalysisResponse>(StatusCodes.Status200OK)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
@@ -86,6 +91,7 @@ public sealed class UploadsEndpoints : IEndpointModule
 
         group.MapPost("/repackage-msi", RepackageMsiAsync)
             .WithName("RepackageMsiBundle")
+            .RequireFeedTokenCidr(ResolveRepackageCidrTargets)
             .Produces<MsiRepackageResponse>(StatusCodes.Status200OK)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
@@ -240,7 +246,8 @@ public sealed class UploadsEndpoints : IEndpointModule
         if (denied is not null)
             return denied;
 
-        var analysis = await analysisService.AnalyzeBlobAsync(sha256, persistIconBlob: false, cancellationToken: ct);
+        var analysis = await analysisService.AnalyzeBlobAsync(
+            sha256, persistIconBlob: false, requiredFeedId: feedId.Value, cancellationToken: ct);
         return Results.Ok(analysis);
     }
 
@@ -259,6 +266,7 @@ public sealed class UploadsEndpoints : IEndpointModule
 
         var result = await repackageService.RepackageAsync(
             new MsiRepackageCommand(
+                request.FeedId,
                 request.PrimaryMsiBlobSha256,
                 request.PrimaryMsiFileName,
                 request.Transforms.Select(t => new RepackageBlobReference(t.BlobSha256, t.RelativePath)).ToArray(),
@@ -285,32 +293,33 @@ public sealed class UploadsEndpoints : IEndpointModule
         return Results.Ok(result);
     }
 
-    private static IEnumerable<FeedCidrTarget> ResolveUploadCidrTargets(EndpointFilterInvocationContext context)
+    private static IEnumerable<FeedCidrTarget> ResolveInitUploadCidrTargets(EndpointFilterInvocationContext context)
     {
         var initReq = context.Arguments.OfType<InitUploadRequest>().FirstOrDefault();
         if (initReq is not null)
-        {
             yield return FeedCidrTarget.ById(initReq.FeedId);
-            yield break;
-        }
+    }
 
-        var repackReq = context.Arguments.OfType<RepackageMsiRequest>().FirstOrDefault();
-        if (repackReq is not null)
-        {
-            yield return FeedCidrTarget.ById(repackReq.FeedId);
-            yield break;
-        }
-
-        var queryFeedIdRaw = context.HttpContext.Request.Query["feedId"].FirstOrDefault();
-        if (Guid.TryParse(queryFeedIdRaw, out var queryFeedId))
-        {
-            yield return FeedCidrTarget.ById(queryFeedId);
-            yield break;
-        }
-
+    private static IEnumerable<FeedCidrTarget> ResolveUploadSessionCidrTargets(EndpointFilterInvocationContext context)
+    {
+        // Strictly resolve from route {uploadId} — never inspect query string parameters.
         var uploadIdRaw = context.HttpContext.GetRouteValue("uploadId")?.ToString();
         if (Guid.TryParse(uploadIdRaw, out var uploadId))
             yield return FeedCidrTarget.ByUploadSession(uploadId);
+    }
+
+    private static IEnumerable<FeedCidrTarget> ResolveAnalyzeBlobCidrTargets(EndpointFilterInvocationContext context)
+    {
+        var queryFeedIdRaw = context.HttpContext.Request.Query["feedId"].FirstOrDefault();
+        if (Guid.TryParse(queryFeedIdRaw, out var queryFeedId))
+            yield return FeedCidrTarget.ById(queryFeedId);
+    }
+
+    private static IEnumerable<FeedCidrTarget> ResolveRepackageCidrTargets(EndpointFilterInvocationContext context)
+    {
+        var repackReq = context.Arguments.OfType<RepackageMsiRequest>().FirstOrDefault();
+        if (repackReq is not null)
+            yield return FeedCidrTarget.ById(repackReq.FeedId);
     }
 
     private static bool HasAnyCredentials(HttpContext httpContext) =>

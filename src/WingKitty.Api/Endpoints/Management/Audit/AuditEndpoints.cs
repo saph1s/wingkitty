@@ -106,7 +106,7 @@ public sealed class AuditEndpoints : IEndpointModule
         CancellationToken ct)
     {
         var (_, denied) = await EndpointAuth.RequireGlobalPermissionAsync(
-            httpContext, rbac, Permissions.SystemAuditRead, ct);
+            httpContext, rbac, Permissions.SystemSettingsManage, ct);
         if (denied is not null)
             return denied;
 
