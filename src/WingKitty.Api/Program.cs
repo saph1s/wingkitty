@@ -41,9 +41,18 @@ var secretsDir = builder.Configuration["WingKitty:Security:SecretsDir"];
 if (!string.IsNullOrWhiteSpace(secretsDir) && Directory.Exists(secretsDir))
     builder.Configuration.AddKeyPerFile(secretsDir, optional: true, reloadOnChange: true);
 
+var isTesting = builder.Environment.IsEnvironment("Testing");
+var useNLog = !isTesting && !string.Equals(
+    builder.Configuration["WingKitty:Logging:DisableNLog"],
+    "true",
+    StringComparison.OrdinalIgnoreCase);
+
 // Configure NLog 6 from appsettings.json (structured JSON in production, concise console in dev)
-builder.Logging.ClearProviders();
-builder.Host.UseNLog();
+if (useNLog)
+{
+    builder.Logging.ClearProviders();
+    builder.Host.UseNLog();
+}
 
 var options = builder.Configuration.GetSection(WingKittyOptions.SectionName).Get<WingKittyOptions>() ?? new();
 var sentryDsn = options.Observability.Sentry.Dsn;
@@ -62,12 +71,15 @@ if (sentryEnabled)
     });
 }
 
-var isTesting = builder.Environment.IsEnvironment("Testing");
+var enableBackgroundJobs = !isTesting && !string.Equals(
+    builder.Configuration["WingKitty:BackgroundJobs:Enabled"],
+    "false",
+    StringComparison.OrdinalIgnoreCase);
 
 builder.Services.AddWingKittyCore(
     builder.Configuration,
     persistDataProtectionKeys: !isTesting,
-    enableBackgroundJobs: !isTesting);
+    enableBackgroundJobs);
 
 // Management API JSON (camelCase + string enums); WinGet REST endpoints use isolated WinGetJsonContext.
 builder.Services.ConfigureHttpJsonOptions(json =>
@@ -377,7 +389,8 @@ try
 }
 finally
 {
-    LogManager.Shutdown();
+    if (useNLog)
+        LogManager.Shutdown();
 }
 
 static IReadOnlyCollection<string> ExtractGroupClaims(ClaimsPrincipal principal, string claimType)

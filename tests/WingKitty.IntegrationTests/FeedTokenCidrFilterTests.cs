@@ -271,6 +271,8 @@ public sealed class FeedTokenCidrFilterTests
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
+            builder.UseSetting("WingKitty:BackgroundJobs:Enabled", "false");
+            builder.UseSetting("WingKitty:Logging:DisableNLog", "true");
             builder.ConfigureAppConfiguration((_, cfg) =>
             {
                 cfg.AddInMemoryCollection(new Dictionary<string, string?>

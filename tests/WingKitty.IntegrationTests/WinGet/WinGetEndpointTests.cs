@@ -226,6 +226,8 @@ public sealed class WinGetEndpointTests
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
+            builder.UseSetting("WingKitty:BackgroundJobs:Enabled", "false");
+            builder.UseSetting("WingKitty:Logging:DisableNLog", "true");
             builder.UseSetting("WingKitty:PublicBaseUrl", "http://localhost");
             builder.UseSetting("WingKitty:Database:ConnectionString", connectionString);
             builder.UseSetting("WingKitty:Database:AutoMigrate", "true");
