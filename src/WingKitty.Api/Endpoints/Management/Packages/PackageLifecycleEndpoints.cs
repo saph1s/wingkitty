@@ -372,12 +372,16 @@ public sealed class PackageLifecycleEndpoints : IEndpointModule
         var sourceSlug = context.HttpContext.GetRouteValue("feedSlug")?.ToString();
 
         if (!string.IsNullOrWhiteSpace(targetSlug))
+        {
             yield return FeedCidrTarget.BySlug(targetSlug,
                 "Client IP address is not in the target feed's allowed CIDR list.");
+        }
 
         if (!string.IsNullOrWhiteSpace(sourceSlug))
+        {
             yield return FeedCidrTarget.BySlug(sourceSlug,
                 "Client IP address is not in the source feed's allowed CIDR list.");
+        }
     }
 
     private static async Task<(FeedActionActor? Actor, IResult? Denied)> AuthorizeTokenPromotionAsync(
