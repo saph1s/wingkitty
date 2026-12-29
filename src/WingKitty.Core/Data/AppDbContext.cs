@@ -17,6 +17,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<PackageVersion> PackageVersions => Set<PackageVersion>();
     public DbSet<Installer> Installers => Set<Installer>();
     public DbSet<Blob> Blobs => Set<Blob>();
+    public DbSet<FeedBlob> FeedBlobs => Set<FeedBlob>();
     public DbSet<VersionApproval> VersionApprovals => Set<VersionApproval>();
 
     public DbSet<User> Users => Set<User>();
@@ -144,6 +145,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.QuarantineReason).HasMaxLength(1024);
             entity.Property(x => x.DefaultLocale).HasMaxLength(20).IsRequired();
             entity.Property(x => x.ManifestJson).HasColumnType("jsonb").IsRequired();
+            entity.Property<uint>("xmin").IsRowVersion();
             entity.HasIndex(x => new { x.PackageId, x.Version }).IsUnique();
             entity.HasIndex(x => new { x.PackageId, x.Status, x.NormalizedVersion });
             entity.HasIndex(x => new { x.Status, x.CreatedAt });
@@ -170,6 +172,22 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.OriginalFileName).HasMaxLength(512).IsRequired();
             entity.Property(x => x.ContentType).HasMaxLength(256).IsRequired();
             entity.HasIndex(x => x.Sha512);
+        });
+
+        modelBuilder.Entity<FeedBlob>(entity =>
+        {
+            entity.ToTable("feed_blobs");
+            entity.HasKey(x => new { x.FeedId, x.BlobSha256 });
+            entity.Property(x => x.BlobSha256).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.BlobSha256);
+            entity.HasOne(x => x.Feed)
+                .WithMany()
+                .HasForeignKey(x => x.FeedId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Blob)
+                .WithMany(b => b.FeedAssociations)
+                .HasForeignKey(x => x.BlobSha256)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Installer>(entity =>

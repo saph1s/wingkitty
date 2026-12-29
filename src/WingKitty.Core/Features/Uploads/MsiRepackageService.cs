@@ -11,6 +11,7 @@ public sealed record RepackageBlobReference(
     string? RelativePath = null);
 
 public sealed record MsiRepackageCommand(
+    Guid FeedId,
     string PrimaryMsiBlobSha256,
     string? PrimaryMsiFileName,
     IReadOnlyList<RepackageBlobReference> Transforms,
@@ -56,6 +57,12 @@ public sealed class MsiRepackageService(
             allHashes.Add(BlobStorageKey.NormalizeSha256(t.BlobSha256));
         foreach (var c in companions)
             allHashes.Add(BlobStorageKey.NormalizeSha256(c.BlobSha256));
+
+        var feedAuthorizedBlobs = await blobRegistry.GetFeedAssociatedBlobsAsync(
+            command.FeedId, allHashes, cancellationToken);
+        var unauthorizedHash = allHashes.FirstOrDefault(h => !feedAuthorizedBlobs.Contains(h));
+        if (unauthorizedHash is not null)
+            throw new KeyNotFoundException($"Uploaded blob '{unauthorizedHash}' was not found in the target feed.");
 
         var blobsBySha = await db.Blobs
             .AsNoTracking()
@@ -122,6 +129,7 @@ public sealed class MsiRepackageService(
             var registered = await blobRegistry.RegisterOrDeduplicateAsync(
                 stored, repackaged.ZipFileName, "application/zip", incrementRefCount: false, cancellationToken);
             var blobEntity = registered.Blob;
+            await blobRegistry.AssociateWithFeedAsync(command.FeedId, blobEntity.Sha256, cancellationToken);
 
             return new MsiRepackageResponse(
                 blobEntity.Sha256,

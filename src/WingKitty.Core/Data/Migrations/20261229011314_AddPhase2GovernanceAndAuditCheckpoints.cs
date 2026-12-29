@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace WingKitty.Core.Data.Migrations;
 
 /// <inheritdoc />
-public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Migration
+public partial class _20261229011314_AddPhase2GovernanceAndAuditCheckpoints : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -14,6 +14,14 @@ public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Mi
         migrationBuilder.DropIndex(
             name: "IX_webhook_deliveries_WebhookId",
             table: "webhook_deliveries");
+
+        migrationBuilder.AddColumn<uint>(
+            name: "xmin",
+            table: "package_versions",
+            type: "xid",
+            rowVersion: true,
+            nullable: false,
+            defaultValue: 0u);
 
         migrationBuilder.AddColumn<string[]>(
             name: "AllowedAuthenticodeThumbprints",
@@ -36,6 +44,20 @@ public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Mi
             nullable: false,
             defaultValue: 0L);
 
+        // Backfill dense sequential numbers for any pre-existing Phase 1 audit_events rows
+        // before creating the unique IX_audit_events_SequenceNumber index.
+        migrationBuilder.Sql(
+            """
+            WITH numbered AS (
+                SELECT "Id", ROW_NUMBER() OVER (ORDER BY "Timestamp" ASC, "Id" ASC) AS seq
+                FROM audit_events
+            )
+            UPDATE audit_events ae
+            SET "SequenceNumber" = numbered.seq
+            FROM numbered
+            WHERE ae."Id" = numbered."Id";
+            """);
+
         migrationBuilder.CreateTable(
             name: "audit_checkpoints",
             columns: table => new
@@ -53,6 +75,31 @@ public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Mi
             constraints: table =>
             {
                 table.PrimaryKey("PK_audit_checkpoints", x => x.Id);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "feed_blobs",
+            columns: table => new
+            {
+                FeedId = table.Column<Guid>(type: "uuid", nullable: false),
+                BlobSha256 = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
+                CreatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_feed_blobs", x => new { x.FeedId, x.BlobSha256 });
+                table.ForeignKey(
+                    name: "FK_feed_blobs_blobs_BlobSha256",
+                    column: x => x.BlobSha256,
+                    principalTable: "blobs",
+                    principalColumn: "Sha256",
+                    onDelete: ReferentialAction.Cascade);
+                table.ForeignKey(
+                    name: "FK_feed_blobs_feeds_FeedId",
+                    column: x => x.FeedId,
+                    principalTable: "feeds",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.Cascade);
             });
 
         migrationBuilder.CreateIndex(
@@ -102,6 +149,31 @@ public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Mi
             column: "ToEventId",
             unique: true);
 
+        migrationBuilder.CreateIndex(
+            name: "IX_feed_blobs_BlobSha256",
+            table: "feed_blobs",
+            column: "BlobSha256");
+
+        // Backfill feed_blobs associations for all existing installer and package-icon blobs
+        // so upgraded Phase 1 databases retain seamless access under feed-scoped CAS checks.
+        migrationBuilder.Sql(
+            """
+            INSERT INTO feed_blobs ("FeedId", "BlobSha256", "CreatedAt")
+            SELECT DISTINCT p."FeedId", i."BlobSha256", COALESCE(pv."CreatedAt", NOW())
+            FROM installers i
+            INNER JOIN package_versions pv ON pv."Id" = i."PackageVersionId"
+            INNER JOIN packages p ON p."Id" = pv."PackageId"
+            WHERE i."BlobSha256" IS NOT NULL
+            ON CONFLICT ("FeedId", "BlobSha256") DO NOTHING;
+
+            INSERT INTO feed_blobs ("FeedId", "BlobSha256", "CreatedAt")
+            SELECT DISTINCT p."FeedId", p."IconBlobSha256", p."CreatedAt"
+            FROM packages p
+            INNER JOIN blobs b ON b."Sha256" = p."IconBlobSha256"
+            WHERE p."IconBlobSha256" IS NOT NULL
+            ON CONFLICT ("FeedId", "BlobSha256") DO NOTHING;
+            """);
+
         migrationBuilder.AddForeignKey(
             name: "FK_webhooks_feeds_FeedId",
             table: "webhooks",
@@ -120,6 +192,9 @@ public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Mi
 
         migrationBuilder.DropTable(
             name: "audit_checkpoints");
+
+        migrationBuilder.DropTable(
+            name: "feed_blobs");
 
         migrationBuilder.DropIndex(
             name: "IX_webhooks_Enabled_FeedId",
@@ -144,6 +219,10 @@ public partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints : Mi
         migrationBuilder.DropIndex(
             name: "IX_audit_events_SequenceNumber",
             table: "audit_events");
+
+        migrationBuilder.DropColumn(
+            name: "xmin",
+            table: "package_versions");
 
         migrationBuilder.DropColumn(
             name: "AllowedAuthenticodeThumbprints",

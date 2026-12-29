@@ -13,8 +13,8 @@ using WingKitty.Core.Data;
 namespace WingKitty.Core.Data.Migrations;
 
 [DbContext(typeof(AppDbContext))]
-[Migration("20261228101458_AddPhase2GovernanceAndAuditCheckpoints")]
-partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints
+[Migration("20261229011314_AddPhase2GovernanceAndAuditCheckpoints")]
+partial class _20261229011314_AddPhase2GovernanceAndAuditCheckpoints
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -312,6 +312,25 @@ partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints
                 b.ToTable("feeds");
             });
 
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedBlob", b =>
+            {
+                b.Property<Guid>("FeedId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("BlobSha256")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("FeedId", "BlobSha256");
+
+                b.HasIndex("BlobSha256");
+
+                b.ToTable("feed_blobs");
+            });
+
         modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedToken", b =>
             {
                 b.Property<Guid>("Id")
@@ -536,6 +555,10 @@ partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints
                     {
                         b1.Property<string>("DigestAlgorithm");
 
+                        b1.Property<bool>("HasCodeSigningEku");
+
+                        b1.Property<bool>("IsChainTrusted");
+
                         b1.Property<bool>("IsCryptographicallyValid");
 
                         b1.Property<bool>("IsPostQuantum");
@@ -739,6 +762,12 @@ partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints
                     .IsRequired()
                     .HasMaxLength(128)
                     .HasColumnType("character varying(128)");
+
+                b.Property<uint>("xmin")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
 
                 b.HasKey("Id");
 
@@ -1384,6 +1413,25 @@ partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints
                 b.ToTable("workstation_profiles");
             });
 
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedBlob", b =>
+            {
+                b.HasOne("WingKitty.Core.Data.Entities.Blob", "Blob")
+                    .WithMany("FeedAssociations")
+                    .HasForeignKey("BlobSha256")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("WingKitty.Core.Data.Entities.Feed", "Feed")
+                    .WithMany()
+                    .HasForeignKey("FeedId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Blob");
+
+                b.Navigation("Feed");
+            });
+
         modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedToken", b =>
             {
                 b.HasOne("WingKitty.Core.Data.Entities.Feed", "Feed")
@@ -1582,6 +1630,8 @@ partial class _20261228101458_AddPhase2GovernanceAndAuditCheckpoints
 
         modelBuilder.Entity("WingKitty.Core.Data.Entities.Blob", b =>
             {
+                b.Navigation("FeedAssociations");
+
                 b.Navigation("Installers");
             });
 

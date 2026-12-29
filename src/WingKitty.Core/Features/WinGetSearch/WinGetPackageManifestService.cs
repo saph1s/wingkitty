@@ -1,9 +1,11 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using WingKitty.Core.Caching;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Security;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
@@ -17,7 +19,8 @@ public sealed record PackageManifestQuery(
     string? VersionFilter = null,
     string? ChannelFilter = null,
     string? MarketFilter = null,
-    string? RequestBaseUrl = null);
+    string? RequestBaseUrl = null,
+    IPAddress? RemoteIp = null);
 
 public sealed class WinGetPackageManifestService(
     AppDbContext db,
@@ -62,6 +65,12 @@ public sealed class WinGetPackageManifestService(
 
         if (cached is null || cached.Versions.Length == 0)
             return null;
+
+        if (cached.SourceFeedAllowedCidrs.Length > 0 &&
+            !CidrAllowlist.IsIpAllowed(query.RemoteIp, cached.SourceFeedAllowedCidrs))
+        {
+            return null;
+        }
 
         var filteredVersions = await BuildFilteredVersionsAsync(feed, cached, query, cancellationToken);
         if (filteredVersions.Count == 0)
@@ -178,6 +187,7 @@ public sealed class WinGetPackageManifestService(
                 p.Id,
                 p.FeedId,
                 p.PackageIdentifier,
+                HasQuarantined = p.Versions.Any(v => v.Status == PackageVersionStatus.Quarantined),
                 Versions = p.Versions
                     .Where(v => v.Status == PackageVersionStatus.Published)
                     .Select(v => new
@@ -202,20 +212,24 @@ public sealed class WinGetPackageManifestService(
             .Select((id, idx) => (id, idx))
             .ToDictionary(x => x.id, x => x.idx);
 
+        // Pick highest-priority member owning this package (Published OR Quarantined).
+        // If that owner has only Quarantined versions, return null instead of falling through to lower-priority feeds.
         var package = packages
-            .Where(p => p.Versions.Count > 0)
+            .Where(p => p.Versions.Count > 0 || p.HasQuarantined)
             .OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue))
             .FirstOrDefault();
 
-        if (package is null)
+        if (package is null || package.Versions.Count == 0)
             return null;
+
+        var sourceCidrs = targetFeeds.FirstOrDefault(t => t.Id == package.FeedId)?.AllowedCidrs ?? [];
 
         var orderedVersions = package.Versions
             .OrderByDescending(v => v.Version, WinGetVersionComparer.Instance)
             .Select(v => new CachedVersionRecord(v.Version, v.Channel, v.ManifestJson, v.Installers))
             .ToArray();
 
-        return new CachedPackageRecord(package.Id, package.PackageIdentifier, orderedVersions);
+        return new CachedPackageRecord(package.Id, package.PackageIdentifier, sourceCidrs, orderedVersions);
     }
 
     private static CachedInstallerRecord? MatchInstallerData(
@@ -246,6 +260,7 @@ public sealed class WinGetPackageManifestService(
     private sealed record CachedPackageRecord(
         Guid PackageId,
         string PackageIdentifier,
+        string[] SourceFeedAllowedCidrs,
         CachedVersionRecord[] Versions);
 
     private sealed record CachedVersionRecord(

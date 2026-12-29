@@ -100,7 +100,13 @@ public static class ServiceCollectionExtensions
             }
 
             // Storage CAS, delivery, analyzers & chunked uploads
-            services.AddSingleton<BinaryAnalyzerRegistry>();
+            services.AddSingleton(sp =>
+            {
+                var secOpts = sp.GetRequiredService<IOptions<WingKittyOptions>>().Value.Security;
+                return new BinaryAnalyzerRegistry(new AuthenticodeTrustOptions(
+                    secOpts.TrustedAuthenticodeRootPaths,
+                    secOpts.CheckAuthenticodeRevocation));
+            });
             services.AddSingleton<LocalFsBlobStore>();
             services.AddSingleton<S3BlobStore>();
             services.AddSingleton<IBlobStore>(sp =>

@@ -202,6 +202,7 @@ public sealed class PackagePublishService(
         await db.SaveChangesAsync(cancellationToken);
 
         await blobRegistry.IncrementRefCountsAsync(prepared.ReferencedBlobs, cancellationToken);
+        await blobRegistry.AssociateWithFeedAsync(feed.Id, prepared.ReferencedBlobs, cancellationToken);
 
         if (tx is not null)
             await tx.CommitAsync(cancellationToken);
@@ -270,6 +271,9 @@ public sealed class PackagePublishService(
         CancellationToken cancellationToken)
     {
         var requiredBlobs = blobBindings.Values.Distinct(StringComparer.Ordinal).ToArray();
+        var feedAssociatedBlobs = requiredBlobs.Length > 0
+            ? await blobRegistry.GetFeedAssociatedBlobsAsync(feed.Id, requiredBlobs, cancellationToken)
+            : new HashSet<string>(StringComparer.Ordinal);
         var existingBlobs = requiredBlobs.Length > 0
             ? await db.Blobs
                 .AsNoTracking()
@@ -291,8 +295,8 @@ public sealed class PackagePublishService(
             string? boundBlobSha = null;
             if (blobBindings.TryGetValue(i, out var bound))
             {
-                if (!existingBlobs.Contains(bound))
-                    throw new KeyNotFoundException($"Uploaded blob '{bound}' was not found.");
+                if (!existingBlobs.Contains(bound) || !feedAssociatedBlobs.Contains(bound))
+                    throw new KeyNotFoundException($"Uploaded blob '{bound}' was not found in feed '{feed.Slug}'.");
 
                 boundBlobSha = bound;
                 referencedBlobs.Add(bound);
@@ -307,7 +311,7 @@ public sealed class PackagePublishService(
                 throw new ArgumentException($"Duplicate InstallerIdentifier '{installerIdentifier}' in manifest.");
 
             var (authenticode, analyzedSigSha, iconSha) = await AnalyzeBoundBlobAsync(
-                boundBlobSha, i, precomputedAnalyses, analysisCache, cancellationToken);
+                feed.Id, boundBlobSha, i, precomputedAnalyses, analysisCache, cancellationToken);
 
             if (extractedIconSha is null && !string.IsNullOrWhiteSpace(iconSha))
                 extractedIconSha = iconSha;
@@ -332,6 +336,7 @@ public sealed class PackagePublishService(
 
     private async Task<(InstallerAuthenticodeRecord? Authenticode, string? SignatureSha256, string? IconSha)>
         AnalyzeBoundBlobAsync(
+            Guid feedId,
             string? boundBlobSha,
             int index,
             IReadOnlyDictionary<string, BlobAnalysisResponse>? precomputedAnalyses,
@@ -349,7 +354,7 @@ public sealed class PackagePublishService(
             try
             {
                 analysis = await blobAnalysisService.AnalyzeBlobAsync(
-                    boundBlobSha, persistIconBlob: true, cancellationToken: cancellationToken);
+                    boundBlobSha, persistIconBlob: true, requiredFeedId: feedId, cancellationToken: cancellationToken);
                 analysisCache[boundBlobSha] = analysis;
             }
             catch (InvalidOperationException ex)

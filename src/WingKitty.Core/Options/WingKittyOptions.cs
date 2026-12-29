@@ -52,6 +52,19 @@ public sealed class SecurityOptions
     public string? KekFile { get; set; }
     public string? SecretsDir { get; set; }
     public bool PreferPostQuantumSignatures { get; set; } = true;
+
+    /// <summary>
+    /// Optional paths to PEM/DER certificate files or directories containing enterprise Code Signing root CAs
+    /// trusted for Authenticode chain validation when a feed has <c>RequireAuthenticode</c> enabled without
+    /// pinned leaf thumbprints.
+    /// </summary>
+    public string[] TrustedAuthenticodeRootPaths { get; set; } = [];
+
+    /// <summary>
+    /// Enables online CRL/OCSP revocation checks during Authenticode X.509 chain validation.
+    /// Defaults to <see langword="false"/> for air-gapped / offline corporate networks.
+    /// </summary>
+    public bool CheckAuthenticodeRevocation { get; set; }
 }
 
 public sealed class NetworkOptions
@@ -60,14 +73,13 @@ public sealed class NetworkOptions
 
     /// <summary>
     /// Trusted reverse-proxy CIDR ranges allowed to supply X-Forwarded-For / X-Forwarded-Proto.
-    /// Restrict to your exact reverse-proxy / ingress CIDR in production deployments.
+    /// Defaults to loopback only; explicitly configure your reverse-proxy/ingress subnet in production
+    /// or container bridge deployments.
     /// </summary>
     public string[] KnownProxyNetworks { get; set; } =
     [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "fc00::/7",
+        "127.0.0.1/32",
+        "::1/128",
     ];
 }
 

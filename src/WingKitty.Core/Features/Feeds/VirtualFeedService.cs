@@ -73,6 +73,16 @@ public sealed class VirtualFeedService(
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Feed>> GetAttachedMemberFeedsAsync(
+        Guid virtualFeedId,
+        CancellationToken cancellationToken = default) =>
+        await db.VirtualFeedMembers
+            .AsNoTracking()
+            .Where(m => m.VirtualFeedId == virtualFeedId)
+            .OrderBy(m => m.Priority)
+            .Select(m => m.TargetFeed)
+            .ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<Feed>> ResolveTargetFeedsAsync(
         IReadOnlyList<string> orderedTargetSlugs,
         CancellationToken cancellationToken = default)
@@ -248,7 +258,9 @@ public sealed class VirtualFeedService(
         var pkgStats = await db.Packages
             .AsNoTracking()
             .Where(p => targetFeedIds.Contains(p.FeedId) &&
-                        p.Versions.Any(v => v.Status == PackageVersionStatus.Published))
+                        p.Versions.Any(v =>
+                            v.Status == PackageVersionStatus.Published ||
+                            v.Status == PackageVersionStatus.Quarantined))
             .Select(p => new FeedPackageStat(
                 p.FeedId,
                 p.PackageIdentifier,
@@ -271,6 +283,7 @@ public sealed class VirtualFeedService(
         Dictionary<Guid, FeedPackageStat[]> byFeedId)
     {
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visiblePackages = 0;
         var pubCount = 0;
 
         foreach (var targetSlug in targetSlugs)
@@ -282,10 +295,16 @@ public sealed class VirtualFeedService(
             }
 
             foreach (var pkg in targetPackages.Where(p => seenIds.Add(p.PackageIdentifier)))
-                pubCount += pkg.PublishedCount;
+            {
+                if (pkg.PublishedCount > 0)
+                {
+                    visiblePackages++;
+                    pubCount += pkg.PublishedCount;
+                }
+            }
         }
 
-        return node with { PackageCount = seenIds.Count, PublishedVersionCount = pubCount };
+        return node with { PackageCount = visiblePackages, PublishedVersionCount = pubCount };
     }
 
     private sealed record FeedPackageStat(Guid FeedId, string PackageIdentifier, int PublishedCount);

@@ -38,9 +38,16 @@ public sealed class BlobAnalysisService(
     public async Task<BlobAnalysisResponse> AnalyzeBlobAsync(
         string sha256,
         bool persistIconBlob = false,
+        Guid? requiredFeedId = null,
         CancellationToken cancellationToken = default)
     {
         var normalized = BlobStorageKey.NormalizeSha256(sha256);
+        if (requiredFeedId.HasValue &&
+            !await blobRegistry.IsBlobAssociatedWithFeedAsync(requiredFeedId.Value, normalized, cancellationToken))
+        {
+            throw new KeyNotFoundException($"Blob '{normalized}' was not found in the specified feed.");
+        }
+
         var blob = await db.Blobs
                        .AsNoTracking()
                        .FirstOrDefaultAsync(b => b.Sha256 == normalized, cancellationToken)
@@ -76,6 +83,7 @@ public sealed class BlobAnalysisService(
                 blob.OriginalFileName,
                 blob.SizeBytes,
                 persistIconBlob,
+                requiredFeedId,
                 cancellationToken);
         }
         finally
@@ -101,6 +109,7 @@ public sealed class BlobAnalysisService(
         string originalFileName,
         long sizeBytes,
         bool persistIconBlob = false,
+        Guid? associateIconWithFeedId = null,
         CancellationToken cancellationToken = default)
     {
         var raw = await analyzerRegistry.AnalyzeAsync(localFilePath, originalFileName, cancellationToken);
@@ -131,7 +140,10 @@ public sealed class BlobAnalysisService(
 
         string? iconBlobSha = null;
         if (persistIconBlob && raw.ExtractedIconPng is { Length: > 0 })
-            iconBlobSha = await StoreIconBlobAsync(raw.ExtractedIconPng, originalFileName, cancellationToken);
+        {
+            iconBlobSha = await StoreIconBlobAsync(
+                raw.ExtractedIconPng, originalFileName, associateIconWithFeedId, cancellationToken);
+        }
 
         var authRecord = ToAuthenticodeRecord(raw.Authenticode);
         var warnings = raw.Warnings?.ToArray() ?? [];
@@ -176,11 +188,14 @@ public sealed class BlobAnalysisService(
                 IsPostQuantum = info.IsPostQuantum,
                 NotBefore = info.NotBefore,
                 NotAfter = info.NotAfter,
+                IsChainTrusted = info.IsChainTrusted,
+                HasCodeSigningEku = info.HasCodeSigningEku,
             };
 
     private async Task<string> StoreIconBlobAsync(
         byte[] iconPng,
         string originalFileName,
+        Guid? associateWithFeedId,
         CancellationToken cancellationToken)
     {
         var iconName = $"{Path.GetFileNameWithoutExtension(originalFileName)}-icon.png";
@@ -188,6 +203,11 @@ public sealed class BlobAnalysisService(
         var stored = await blobStore.PutAsync(ms, iconName, "image/png", cancellationToken);
         var registered = await blobRegistry.RegisterOrDeduplicateAsync(
             stored, iconName, "image/png", incrementRefCount: false, cancellationToken);
+
+        if (associateWithFeedId.HasValue)
+            await blobRegistry.AssociateWithFeedAsync(associateWithFeedId.Value, registered.Blob.Sha256,
+                cancellationToken);
+
         return registered.Blob.Sha256;
     }
 

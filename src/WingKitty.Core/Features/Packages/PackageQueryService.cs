@@ -29,44 +29,9 @@ public sealed class PackageQueryService(AppDbContext db)
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        var memberFeedIds = await db.VirtualFeedMembers
-            .AsNoTracking()
-            .Where(m => m.VirtualFeedId == feed.Id)
-            .OrderBy(m => m.Priority)
-            .Select(m => m.TargetFeedId)
-            .ToListAsync(cancellationToken);
-
-        if (memberFeedIds.Count == 0)
+        var winningQuery = await BuildVirtualWinningPackagesQueryAsync(feed.Id, cancellationToken);
+        if (winningQuery is null)
             return new PackageListPageDto([], 0, page, pageSize);
-
-        var priorityMap = memberFeedIds
-            .Select((id, idx) => (id, idx))
-            .ToDictionary(x => x.id, x => x.idx);
-
-        // Step 1: Resolve winning (PackageIdentifier -> highest-priority member FeedId) BEFORE search filtering
-        // so shadowed lower-priority packages can never leak into Virtual feed search results.
-        var publishedRows = await db.Packages
-            .AsNoTracking()
-            .Where(p => memberFeedIds.Contains(p.FeedId) &&
-                        p.Versions.Any(v => v.Status == PackageVersionStatus.Published))
-            .Select(p => new { p.Id, p.FeedId, p.PackageIdentifier, p.UpdatedAt })
-            .ToListAsync(cancellationToken);
-
-        var winningPackageIds = publishedRows
-            .GroupBy(p => p.PackageIdentifier, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue)).First())
-            .Where(p => allowedPackagePrefixes is null ||
-                        allowedPackagePrefixes.Any(prefix =>
-                            RbacService.MatchesPackagePrefix(p.PackageIdentifier, prefix)))
-            .Select(p => p.Id)
-            .ToArray();
-
-        if (winningPackageIds.Length == 0)
-            return new PackageListPageDto([], 0, page, pageSize);
-
-        var winningQuery = db.Packages
-            .AsNoTracking()
-            .Where(p => winningPackageIds.Contains(p.Id));
 
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {
@@ -82,13 +47,48 @@ public sealed class PackageQueryService(AppDbContext db)
             .OrderByDescending(p => p.UpdatedAt)
             .ThenBy(p => p.PackageIdentifier);
 
-        var totalCount = await orderedWinning.CountAsync(cancellationToken);
-        if (totalCount == 0)
-            return new PackageListPageDto([], 0, page, pageSize);
+        int totalCount;
+        IQueryable<Package> pagedWinning;
 
-        var pageItems = await orderedWinning
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
+        if (allowedPackagePrefixes is not null)
+        {
+            var allCandidates = await orderedWinning
+                .Select(p => new { p.Id, p.PackageIdentifier })
+                .ToListAsync(cancellationToken);
+
+            var permitted = allCandidates
+                .Where(p => allowedPackagePrefixes.Any(prefix =>
+                    RbacService.MatchesPackagePrefix(p.PackageIdentifier, prefix)))
+                .ToList();
+
+            totalCount = permitted.Count;
+            var pageIds = permitted
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .Select(p => p.Id)
+                .ToArray();
+
+            if (pageIds.Length == 0)
+                return new PackageListPageDto([], totalCount, page, pageSize);
+
+            pagedWinning = db.Packages
+                .AsNoTracking()
+                .Where(p => pageIds.Contains(p.Id))
+                .OrderByDescending(p => p.UpdatedAt)
+                .ThenBy(p => p.PackageIdentifier);
+        }
+        else
+        {
+            totalCount = await orderedWinning.CountAsync(cancellationToken);
+            if (totalCount == 0)
+                return new PackageListPageDto([], 0, page, pageSize);
+
+            pagedWinning = orderedWinning
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize);
+        }
+
+        var pageItems = await pagedWinning
             .AsSplitQuery()
             .Select(p => new
             {
@@ -454,6 +454,87 @@ public sealed class PackageQueryService(AppDbContext db)
                     i.Authenticode)).ToArray());
     }
 
+    private async Task<IQueryable<Package>?> BuildVirtualWinningPackagesQueryAsync(
+        Guid virtualFeedId,
+        CancellationToken cancellationToken)
+    {
+        if (db.Database.IsRelational())
+        {
+            // Resolve priority winners & quarantine shadowing directly in PostgreSQL using DISTINCT ON
+            // so Virtual feeds never materialize all member packages into RAM.
+            return db.Packages
+                .FromSql(
+                    $"""
+                     SELECT p.*
+                     FROM packages p
+                     WHERE p."Id" IN (
+                         SELECT ranked."Id"
+                         FROM (
+                             SELECT DISTINCT ON (p2."PackageIdentifier")
+                                 p2."Id",
+                                 EXISTS (
+                                     SELECT 1 FROM package_versions pv_pub
+                                     WHERE pv_pub."PackageId" = p2."Id"
+                                       AND pv_pub."Status" = 'Published'
+                                 ) AS has_published
+                             FROM packages p2
+                             INNER JOIN virtual_feed_members m
+                                 ON m."TargetFeedId" = p2."FeedId"
+                                AND m."VirtualFeedId" = {virtualFeedId}
+                             WHERE EXISTS (
+                                 SELECT 1 FROM package_versions pv
+                                 WHERE pv."PackageId" = p2."Id"
+                                   AND pv."Status" IN ('Published', 'Quarantined')
+                             )
+                             ORDER BY p2."PackageIdentifier", m."Priority" ASC
+                         ) ranked
+                         WHERE ranked.has_published
+                     )
+                     """)
+                .AsNoTracking();
+        }
+
+        var memberFeedIds = await db.VirtualFeedMembers
+            .AsNoTracking()
+            .Where(m => m.VirtualFeedId == virtualFeedId)
+            .OrderBy(m => m.Priority)
+            .Select(m => m.TargetFeedId)
+            .ToListAsync(cancellationToken);
+
+        if (memberFeedIds.Count == 0)
+            return null;
+
+        var priorityMap = memberFeedIds
+            .Select((id, idx) => (id, idx))
+            .ToDictionary(x => x.id, x => x.idx);
+
+        var candidateRows = await db.Packages
+            .AsNoTracking()
+            .Where(p => memberFeedIds.Contains(p.FeedId) &&
+                        p.Versions.Any(v =>
+                            v.Status == PackageVersionStatus.Published ||
+                            v.Status == PackageVersionStatus.Quarantined))
+            .Select(p => new
+            {
+                p.Id,
+                p.FeedId,
+                p.PackageIdentifier,
+                HasPublished = p.Versions.Any(v => v.Status == PackageVersionStatus.Published),
+            })
+            .ToListAsync(cancellationToken);
+
+        var winningIds = candidateRows
+            .GroupBy(p => p.PackageIdentifier, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue)).First())
+            .Where(p => p.HasPublished)
+            .Select(p => p.Id)
+            .ToArray();
+
+        return winningIds.Length == 0
+            ? null
+            : db.Packages.AsNoTracking().Where(p => winningIds.Contains(p.Id));
+    }
+
     private async Task<Guid?> ResolveVirtualPackageFeedIdAsync(
         Guid virtualFeedId,
         string packageIdentifier,
@@ -469,16 +550,29 @@ public sealed class PackageQueryService(AppDbContext db)
         if (memberFeedIds.Count == 0)
             return null;
 
-        var matchingFeedIds = await db.Packages
+        var candidates = await db.Packages
             .AsNoTracking()
             .Where(p => memberFeedIds.Contains(p.FeedId) &&
                         p.PackageIdentifier == packageIdentifier &&
-                        p.Versions.Any(v => v.Status == PackageVersionStatus.Published))
-            .Select(p => p.FeedId)
-            .ToHashSetAsync(cancellationToken);
+                        p.Versions.Any(v =>
+                            v.Status == PackageVersionStatus.Published ||
+                            v.Status == PackageVersionStatus.Quarantined))
+            .Select(p => new
+            {
+                p.FeedId,
+                HasPublished = p.Versions.Any(v => v.Status == PackageVersionStatus.Published),
+            })
+            .ToListAsync(cancellationToken);
 
-        var winner = memberFeedIds.FirstOrDefault(id => matchingFeedIds.Contains(id));
-        return winner != Guid.Empty ? winner : null;
+        var byFeedId = candidates.ToDictionary(c => c.FeedId, c => c.HasPublished);
+        foreach (var memberId in memberFeedIds)
+        {
+            if (byFeedId.TryGetValue(memberId, out var hasPublished))
+                // If highest-priority owner has only Quarantined versions, shadow lower-priority feeds.
+                return hasPublished ? memberId : null;
+        }
+
+        return null;
     }
 
     private async Task<Dictionary<Guid, long>> GetDownloadsByPackageIdsAsync(

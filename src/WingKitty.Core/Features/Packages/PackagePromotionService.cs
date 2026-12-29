@@ -66,7 +66,7 @@ public sealed class PackagePromotionService(
 
         var now = timeProvider.GetUtcNow();
         var resolvedAuthenticode =
-            await ValidateTargetAuthenticodeAsync(targetFeed, sourceVersion, now, cancellationToken);
+            await ValidateTargetAuthenticodeAsync(sourceFeed, targetFeed, sourceVersion, now, cancellationToken);
 
         var targetStatus = targetFeed.RequireFourEyesApproval || !command.CanPublishDirectly
             ? PackageVersionStatus.PendingApproval
@@ -125,6 +125,7 @@ public sealed class PackagePromotionService(
         await db.SaveChangesAsync(cancellationToken);
 
         await blobRegistry.IncrementRefCountsAsync(referencedBlobs, cancellationToken);
+        await blobRegistry.AssociateWithFeedAsync(targetFeed.Id, referencedBlobs, cancellationToken);
 
         if (tx is not null)
             await tx.CommitAsync(cancellationToken);
@@ -143,6 +144,7 @@ public sealed class PackagePromotionService(
     }
 
     private async Task<Dictionary<Guid, InstallerAuthenticodeRecord?>> ValidateTargetAuthenticodeAsync(
+        Feed sourceFeed,
         Feed targetFeed,
         PackageVersion sourceVersion,
         DateTimeOffset now,
@@ -155,7 +157,10 @@ public sealed class PackagePromotionService(
             if (auth is null && !string.IsNullOrWhiteSpace(inst.BlobSha256))
             {
                 var analyzed = await blobAnalysisService.AnalyzeBlobAsync(
-                    inst.BlobSha256, persistIconBlob: false, cancellationToken: cancellationToken);
+                    inst.BlobSha256,
+                    persistIconBlob: false,
+                    requiredFeedId: sourceFeed.Id,
+                    cancellationToken: cancellationToken);
                 auth = analyzed.Authenticode;
             }
 

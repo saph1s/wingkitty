@@ -24,6 +24,8 @@ public sealed class InstallerAuthenticodeRecord
     public bool IsPostQuantum { get; set; }
     public DateTimeOffset? NotBefore { get; set; }
     public DateTimeOffset? NotAfter { get; set; }
+    public bool IsChainTrusted { get; set; }
+    public bool HasCodeSigningEku { get; set; }
 }
 
 public sealed class InstallerArpEntryRecord

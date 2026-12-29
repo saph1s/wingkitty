@@ -28,6 +28,15 @@ public sealed class PackageLifecycleService(
 
         var trimmedId = command.PackageIdentifier.Trim();
         var trimmedVersion = command.Version.Trim();
+        var isRelational = db.Database.IsRelational();
+        var ownsTx = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (isRelational)
+            await LockPackageVersionRowAsync(feed.Id, trimmedId, trimmedVersion, cancellationToken);
+
         var entity = await db.PackageVersions
                          .Include(v => v.Package)
                          .Include(v => v.Installers)
@@ -42,6 +51,9 @@ public sealed class PackageLifecycleService(
 
         if (entity.Status == targetStatus)
         {
+            if (tx is not null)
+                await tx.CommitAsync(cancellationToken);
+
             return (await queryService.GetVersionDetailAsync(
                 feed.Id, entity.Package.PackageIdentifier, entity.Version, includeUnpublished: true,
                 cancellationToken))!;
@@ -58,6 +70,10 @@ public sealed class PackageLifecycleService(
 
         entity.Package.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        if (tx is not null)
+            await tx.CommitAsync(cancellationToken);
+
         await InvalidateCachesAsync(feed.Slug, entity.Package.PackageIdentifier, cancellationToken);
 
         return (await queryService.GetVersionDetailAsync(
@@ -72,6 +88,15 @@ public sealed class PackageLifecycleService(
     {
         var trimmedId = packageIdentifier.Trim();
         var trimmedVersion = version.Trim();
+        var isRelational = db.Database.IsRelational();
+        var ownsTx = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (isRelational)
+            await LockPackageVersionRowAsync(feed.Id, trimmedId, trimmedVersion, cancellationToken);
+
         var entity = await db.PackageVersions
                          .Include(v => v.Package)
                          .Include(v => v.Installers)
@@ -102,11 +127,6 @@ public sealed class PackageLifecycleService(
             .ToArray();
 
         var pkgId = entity.Package.PackageIdentifier;
-        var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
-        await using var tx = useTransaction
-            ? await db.Database.BeginTransactionAsync(cancellationToken)
-            : null;
-
         db.PackageVersions.Remove(entity);
         await db.SaveChangesAsync(cancellationToken);
 
@@ -124,12 +144,37 @@ public sealed class PackageLifecycleService(
         CancellationToken cancellationToken = default)
     {
         var trimmedId = packageIdentifier.Trim();
+        var isRelational = db.Database.IsRelational();
+        var ownsTx = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (isRelational)
+        {
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                 SELECT 1 FROM packages
+                 WHERE "FeedId" = {feed.Id} AND "PackageIdentifier" = {trimmedId}
+                 FOR UPDATE
+                 """,
+                cancellationToken);
+        }
+
         var pkg = await db.Packages
                       .OrderBy(p => p.Id)
                       .FirstOrDefaultAsync(
                           p => p.FeedId == feed.Id && p.PackageIdentifier == trimmedId,
                           cancellationToken)
                   ?? throw new KeyNotFoundException($"Package '{packageIdentifier}' was not found.");
+
+        if (isRelational)
+        {
+            // Lock all child versions so concurrent DeleteVersionAsync calls cannot race blob refcount decrements.
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT 1 FROM package_versions WHERE \"PackageId\" = {pkg.Id} FOR UPDATE",
+                cancellationToken);
+        }
 
         var hasPinned = await db.PackageVersions
             .AsNoTracking()
@@ -167,11 +212,6 @@ public sealed class PackageLifecycleService(
             blobHashes.Add(pkg.IconBlobSha256);
 
         var pkgId = pkg.PackageIdentifier;
-        var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
-        await using var tx = useTransaction
-            ? await db.Database.BeginTransactionAsync(cancellationToken)
-            : null;
-
         db.Packages.Remove(pkg);
         await db.SaveChangesAsync(cancellationToken);
 
@@ -196,6 +236,15 @@ public sealed class PackageLifecycleService(
 
         var trimmedId = packageIdentifier.Trim();
         var trimmedVersion = version.Trim();
+        var isRelational = db.Database.IsRelational();
+        var ownsTx = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (isRelational)
+            await LockPackageVersionRowAsync(feed.Id, trimmedId, trimmedVersion, cancellationToken);
+
         var entity = await db.PackageVersions
                          .Include(v => v.Package)
                          .OrderBy(v => v.Id)
@@ -227,6 +276,10 @@ public sealed class PackageLifecycleService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+
+        if (tx is not null)
+            await tx.CommitAsync(cancellationToken);
+
         await InvalidateCachesAsync(feed.Slug, entity.Package.PackageIdentifier, cancellationToken);
 
         return (await queryService.GetVersionDetailAsync(
@@ -356,6 +409,22 @@ public sealed class PackageLifecycleService(
             CreatedAt = now,
         });
     }
+
+    private Task<int> LockPackageVersionRowAsync(
+        Guid feedId,
+        string packageIdentifier,
+        string version,
+        CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlAsync(
+            $"""
+             SELECT pv."Id" FROM package_versions pv
+             INNER JOIN packages p ON p."Id" = pv."PackageId"
+             WHERE p."FeedId" = {feedId}
+               AND p."PackageIdentifier" = {packageIdentifier}
+               AND pv."Version" = {version}
+             FOR UPDATE OF pv
+             """,
+            cancellationToken);
 
     private static bool WasEverPublished(PackageVersion entity) =>
         entity.PublishedAt.HasValue ||

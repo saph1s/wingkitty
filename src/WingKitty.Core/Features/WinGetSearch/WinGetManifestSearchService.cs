@@ -1,7 +1,9 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Security;
 using WingKitty.Protocol.Models;
 using WingKitty.Protocol.Versioning;
 
@@ -11,50 +13,77 @@ public sealed class WinGetManifestSearchService(AppDbContext db)
 {
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
+    private const int MaxCandidatePackages = 2_000;
 
     public async Task<ManifestSearchResponse?> SearchAsync(
         Feed feed,
         ManifestSearchRequest request,
         string? continuationToken,
+        IPAddress? remoteIp = null,
         CancellationToken cancellationToken = default)
     {
-        var targetFeedIds = await WinGetFeedTargets.ResolveTargetFeedIdsAsync(db, feed, cancellationToken);
-        if (targetFeedIds.Count == 0)
+        var targetFeeds = await WinGetFeedTargets.ResolveTargetFeedsAsync(db, feed, cancellationToken);
+        if (targetFeeds.Count == 0)
             return null;
 
         var maxResults = Math.Clamp(request.MaximumResults ?? DefaultPageSize, 1, MaxPageSize);
         var offset = WinGetMatchEvaluator.DecodeContinuationOffset(continuationToken);
 
-        var priorityMap = targetFeedIds
-            .Select((id, idx) => (id, idx))
-            .ToDictionary(x => x.id, x => x.idx);
+        var permittedFeedIds = targetFeeds
+            .Where(t => t.AllowedCidrs.Length == 0 || CidrAllowlist.IsIpAllowed(remoteIp, t.AllowedCidrs))
+            .Select(t => t.Id)
+            .ToArray();
 
-        var query = await BuildBaseCandidateQueryAsync(targetFeedIds, priorityMap, cancellationToken);
+        if (permittedFeedIds.Length == 0)
+            return null;
+
+        var query = await BuildBaseCandidateQueryAsync(feed, targetFeeds, permittedFeedIds, cancellationToken);
         if (query is null)
             return null;
 
         var hasQuery = !string.IsNullOrWhiteSpace(request.Query?.KeyWord);
         var hasInclusions = request.Inclusions is { Count: > 0 };
         var hasFilters = request.Filters is { Count: > 0 };
+        var isUnfilteredListing = request.FetchAllManifests == true || (!hasQuery && !hasInclusions && !hasFilters);
+
+        if (isUnfilteredListing)
+        {
+            var paged = await LoadCandidatePackagesAsync(
+                query.OrderBy(p => p.PackageIdentifier).Skip(offset).Take(maxResults + 1),
+                includeManifestJson: false,
+                cancellationToken);
+
+            if (paged.Count == 0)
+                return null;
+
+            var hasMore = paged.Count > maxResults;
+            var pageSlice = hasMore ? paged.Take(maxResults) : paged;
+            return new ManifestSearchResponse
+            {
+                Data = pageSlice.Select(ToSearchPackageDto).ToArray(),
+                ContinuationToken = hasMore ? WinGetMatchEvaluator.EncodeContinuationOffset(offset + maxResults) : null,
+            };
+        }
 
         query = ApplyDatabasePrefilters(query, request, hasQuery, hasInclusions);
 
-        var candidates = await LoadCandidatePackagesAsync(query, cancellationToken);
+        var needsManifestJson = RequestUsesMarketFilter(request);
+        var candidates = await LoadCandidatePackagesAsync(
+            query.OrderBy(p => p.PackageIdentifier).Take(MaxCandidatePackages),
+            needsManifestJson,
+            cancellationToken);
 
-        var deduped = candidates
-            .GroupBy(c => c.PackageIdentifier, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.OrderBy(c => priorityMap.GetValueOrDefault(c.FeedId, int.MaxValue)).First())
-            .Where(pkg => request.FetchAllManifests == true ||
-                          WinGetMatchEvaluator.MatchesSearchRequest(pkg, request, hasQuery, hasInclusions, hasFilters))
+        var matched = candidates
+            .Where(pkg => WinGetMatchEvaluator.MatchesSearchRequest(pkg, request, hasQuery, hasInclusions, hasFilters))
             .OrderBy(pkg => pkg.PackageIdentifier, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        if (deduped.Count == 0 || offset >= deduped.Count)
+        if (matched.Count == 0 || offset >= matched.Count)
             return null;
 
-        var pageItems = deduped.Skip(offset).Take(maxResults).ToList();
+        var pageItems = matched.Skip(offset).Take(maxResults).ToList();
         var nextOffset = offset + pageItems.Count;
-        var nextToken = nextOffset < deduped.Count ? WinGetMatchEvaluator.EncodeContinuationOffset(nextOffset) : null;
+        var nextToken = nextOffset < matched.Count ? WinGetMatchEvaluator.EncodeContinuationOffset(nextOffset) : null;
 
         return new ManifestSearchResponse
         {
@@ -64,33 +93,95 @@ public sealed class WinGetManifestSearchService(AppDbContext db)
     }
 
     private async Task<IQueryable<Package>?> BuildBaseCandidateQueryAsync(
-        List<Guid> targetFeedIds,
-        Dictionary<Guid, int> priorityMap,
+        Feed feed,
+        List<ResolvedTargetFeed> targetFeeds,
+        Guid[] permittedFeedIds,
         CancellationToken cancellationToken)
     {
-        var baseQuery = db.Packages
+        if (feed.FeedType != FeedType.Virtual)
+        {
+            return db.Packages
+                .AsNoTracking()
+                .Where(p => p.FeedId == feed.Id &&
+                            p.Versions.Any(v => v.Status == PackageVersionStatus.Published));
+        }
+
+        if (db.Database.IsRelational())
+        {
+            // Resolve priority winners & quarantine shadowing in PostgreSQL, then enforce member-feed CIDR
+            // permissions on the winning owner so CIDR-restricted or quarantined higher-priority packages
+            // never fall through to lower-priority member feeds.
+            return db.Packages
+                .FromSql(
+                    $"""
+                     SELECT p.*
+                     FROM packages p
+                     WHERE p."Id" IN (
+                         SELECT ranked."Id"
+                         FROM (
+                             SELECT DISTINCT ON (p2."PackageIdentifier")
+                                 p2."Id",
+                                 EXISTS (
+                                     SELECT 1 FROM package_versions pv_pub
+                                     WHERE pv_pub."PackageId" = p2."Id"
+                                       AND pv_pub."Status" = 'Published'
+                                 ) AS has_published
+                             FROM packages p2
+                             INNER JOIN virtual_feed_members m
+                                 ON m."TargetFeedId" = p2."FeedId"
+                                AND m."VirtualFeedId" = {feed.Id}
+                             WHERE EXISTS (
+                                 SELECT 1 FROM package_versions pv
+                                 WHERE pv."PackageId" = p2."Id"
+                                   AND pv."Status" IN ('Published', 'Quarantined')
+                             )
+                             ORDER BY p2."PackageIdentifier", m."Priority" ASC
+                         ) ranked
+                         WHERE ranked.has_published
+                     )
+                     """)
+                .AsNoTracking()
+                .Where(p => permittedFeedIds.Contains(p.FeedId));
+        }
+
+        var targetFeedIds = targetFeeds.Select(t => t.Id).ToArray();
+        var priorityMap = targetFeedIds
+            .Select((id, idx) => (id, idx))
+            .ToDictionary(x => x.id, x => x.idx);
+
+        var virtualRows = await db.Packages
             .AsNoTracking()
             .Where(p => targetFeedIds.Contains(p.FeedId) &&
-                        p.Versions.Any(v => v.Status == PackageVersionStatus.Published));
-
-        if (targetFeedIds.Count <= 1)
-            return baseQuery;
-
-        // For Virtual feeds with multiple members, resolve winning PackageIds by priority BEFORE applying
-        // search predicates so shadowed lower-priority member packages never leak into search results.
-        var virtualWinners = await baseQuery
-            .Select(p => new { p.Id, p.FeedId, p.PackageIdentifier })
+                        p.Versions.Any(v =>
+                            v.Status == PackageVersionStatus.Published ||
+                            v.Status == PackageVersionStatus.Quarantined))
+            .Select(p => new
+            {
+                p.Id,
+                p.FeedId,
+                p.PackageIdentifier,
+                HasPublished = p.Versions.Any(v => v.Status == PackageVersionStatus.Published),
+            })
             .ToListAsync(cancellationToken);
 
-        var winningIds = virtualWinners
+        var permittedSet = permittedFeedIds.ToHashSet();
+        var winningIds = virtualRows
             .GroupBy(p => p.PackageIdentifier, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue)).First().Id)
+            .Select(g => g.OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue)).First())
+            .Where(p => p.HasPublished && permittedSet.Contains(p.FeedId))
+            .Select(p => p.Id)
             .ToArray();
 
         return winningIds.Length == 0
             ? null
             : db.Packages.AsNoTracking().Where(p => winningIds.Contains(p.Id));
     }
+
+    private static bool RequestUsesMarketFilter(ManifestSearchRequest request) =>
+        (request.Inclusions?.Any(f =>
+            string.Equals(f.PackageMatchField, "Market", StringComparison.OrdinalIgnoreCase)) ?? false) ||
+        (request.Filters?.Any(f =>
+            string.Equals(f.PackageMatchField, "Market", StringComparison.OrdinalIgnoreCase)) ?? false);
 
     private static IQueryable<Package> ApplyDatabasePrefilters(
         IQueryable<Package> query,
@@ -154,9 +245,9 @@ public sealed class WinGetManifestSearchService(AppDbContext db)
 
     private static Task<List<SearchCandidatePackage>> LoadCandidatePackagesAsync(
         IQueryable<Package> query,
+        bool includeManifestJson,
         CancellationToken cancellationToken) =>
         query
-            .OrderBy(p => p.Id)
             .AsSplitQuery()
             .Select(p => new SearchCandidatePackage(
                 p.FeedId,
@@ -172,7 +263,7 @@ public sealed class WinGetManifestSearchService(AppDbContext db)
                         v.Tags,
                         v.Monikers,
                         v.Commands,
-                        v.ManifestJson,
+                        includeManifestJson ? v.ManifestJson : null,
                         v.Installers.Select(i => new SearchCandidateInstaller(
                             i.InstallerType,
                             i.NestedInstallerType,

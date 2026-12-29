@@ -60,6 +60,20 @@ public static class AuthenticodePolicyValidator
                 throw new InvalidOperationException(
                     $"Feed '{feed.Slug}' rejected {label}: signer certificate thumbprint '{thumbprint ?? "unknown"}' is not in the feed's allowlist.");
             }
+
+            return;
+        }
+
+        if (!authenticode.HasCodeSigningEku)
+        {
+            throw new InvalidOperationException(
+                $"Feed '{feed.Slug}' rejected {label}: signer certificate lacks the Code Signing Extended Key Usage (1.3.6.1.5.5.7.3.3).");
+        }
+
+        if (!authenticode.IsChainTrusted)
+        {
+            throw new InvalidOperationException(
+                $"Feed '{feed.Slug}' rejected {label}: signer certificate chain is not trusted by system or configured enterprise root CAs (pin its SHA-256 thumbprint or configure TrustedAuthenticodeRootPaths).");
         }
     }
 }

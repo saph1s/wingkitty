@@ -203,7 +203,7 @@ public sealed class RbacService(AppDbContext db) : IRbacService
 
     private static bool HasApprovalPermission(ScopedBindingProjection binding) =>
         binding.Permissions.Contains(Permissions.PackageApprove, StringComparer.Ordinal) ||
-        binding.Permissions.Contains(Permissions.PackagePublish, StringComparer.Ordinal);
+        binding.Permissions.Contains(Permissions.FeedManage, StringComparer.Ordinal);
 
     private static void RegisterApprovalBinding(
         ScopedBindingProjection binding,

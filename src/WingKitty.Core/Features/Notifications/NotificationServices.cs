@@ -256,18 +256,28 @@ public sealed class NotificationRuleService(
         Dictionary<string, string> incomingConfig,
         Dictionary<string, string>? existingConfig)
     {
+        var destinationChanged = existingConfig is not null &&
+                                 HasSensitiveDestinationChanged(provider.ProviderKey, incomingConfig, existingConfig);
+
         var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var field in provider.Fields)
         {
             incomingConfig.TryGetValue(field.Name, out var incoming);
             var trimmed = incoming?.Trim();
 
-            if (field.IsSecret && existingConfig is not null &&
-                (string.IsNullOrEmpty(trimmed) || trimmed == SecretMaskPlaceholder) &&
-                existingConfig.TryGetValue(field.Name, out var preserved))
+            if (field.IsSecret && existingConfig is not null && trimmed == SecretMaskPlaceholder)
             {
-                merged[field.Name] = preserved;
-                continue;
+                if (destinationChanged)
+                {
+                    throw new ArgumentException(
+                        $"Changing the destination or TLS settings for provider '{provider.ProviderKey}' requires re-entering secret field '{field.Name}' (or clearing it).");
+                }
+
+                if (existingConfig.TryGetValue(field.Name, out var preserved))
+                {
+                    merged[field.Name] = preserved;
+                    continue;
+                }
             }
 
             if (!string.IsNullOrEmpty(trimmed))
@@ -285,6 +295,48 @@ public sealed class NotificationRuleService(
 
         return merged;
     }
+
+    private static bool HasSensitiveDestinationChanged(
+        string providerKey,
+        Dictionary<string, string> incomingConfig,
+        Dictionary<string, string> existingConfig)
+    {
+        if (providerKey.Equals("webhook", StringComparison.OrdinalIgnoreCase))
+            return FieldChanged(incomingConfig, existingConfig, "url", null, StringComparison.OrdinalIgnoreCase);
+
+        if (providerKey.Equals("smtp", StringComparison.OrdinalIgnoreCase))
+        {
+            var hostChanged = FieldChanged(incomingConfig, existingConfig, "host", null,
+                StringComparison.OrdinalIgnoreCase);
+            var portChanged = FieldChanged(incomingConfig, existingConfig, "port", "587", StringComparison.Ordinal);
+            var existingTls = !string.Equals(
+                GetNormalizedField(existingConfig, "useTls", "true"), "false", StringComparison.OrdinalIgnoreCase);
+            var incomingTls = !string.Equals(
+                GetNormalizedField(incomingConfig, "useTls", "true"), "false", StringComparison.OrdinalIgnoreCase);
+            return hostChanged || portChanged || (existingTls && !incomingTls);
+        }
+
+        return false;
+    }
+
+    private static bool FieldChanged(
+        Dictionary<string, string> incomingConfig,
+        Dictionary<string, string> existingConfig,
+        string fieldName,
+        string? defaultValue,
+        StringComparison comparison) =>
+        !string.Equals(
+            GetNormalizedField(incomingConfig, fieldName, defaultValue),
+            GetNormalizedField(existingConfig, fieldName, defaultValue),
+            comparison);
+
+    private static string GetNormalizedField(
+        Dictionary<string, string> config,
+        string fieldName,
+        string? defaultValue) =>
+        config.TryGetValue(fieldName, out var val) && !string.IsNullOrWhiteSpace(val)
+            ? val.Trim()
+            : defaultValue ?? string.Empty;
 
     private static string[] NormalizeSubscribedEvents(IReadOnlyList<string> rawEvents)
     {

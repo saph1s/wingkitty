@@ -445,7 +445,8 @@ public sealed class SmtpNotificationChannel(IOptions<WingKittyOptions> options) 
 
         var cfg = NotificationChannelHelpers.ParseConfig(configJson);
         var host = NotificationChannelHelpers.RequireField(cfg, "host");
-        await NotificationChannelHelpers.ResolveAndValidateHostAddressesAsync(host, options.Value, cancellationToken);
+        var validatedAddresses = await NotificationChannelHelpers.ResolveAndValidateHostAddressesAsync(
+            host, options.Value, cancellationToken);
 
         var portRaw = NotificationChannelHelpers.OptionalField(cfg, "port") ?? "587";
         if (!int.TryParse(portRaw, out var port) || port is < 1 or > 65535)
@@ -471,14 +472,55 @@ public sealed class SmtpNotificationChannel(IOptions<WingKittyOptions> options) 
         if (useTls)
             secureOptions = port == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls;
 
-        using var smtp = new SmtpClient();
-        smtp.Timeout = Math.Clamp(options.Value.Notifications.HttpTimeoutSeconds, 2, 60) * 1000;
-        await smtp.ConnectAsync(host, port, secureOptions, cancellationToken);
-        if (!string.IsNullOrEmpty(username))
-            await smtp.AuthenticateAsync(username, password ?? string.Empty, cancellationToken);
+        var timeoutMs = Math.Clamp(options.Value.Notifications.HttpTimeoutSeconds, 2, 60) * 1000;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeoutMs);
 
-        await smtp.SendAsync(new SmtpSendRequest(message), cancellationToken);
-        await smtp.DisconnectAsync(quit: true, cancellationToken);
+        // Connect directly to a pre-validated IPAddress to eliminate DNS rebinding (TOCTOU SSRF),
+        // while preserving original host for TLS SNI and certificate hostname verification.
+        await using var networkStream = await ConnectValidatedStreamAsync(
+            validatedAddresses, port, timeoutCts.Token);
+
+        using var smtp = new SmtpClient();
+        smtp.Timeout = timeoutMs;
+        await smtp.ConnectAsync(networkStream, host, port, secureOptions, timeoutCts.Token);
+        if (!string.IsNullOrEmpty(username))
+            await smtp.AuthenticateAsync(username, password ?? string.Empty, timeoutCts.Token);
+
+        await smtp.SendAsync(new SmtpSendRequest(message), timeoutCts.Token);
+        await smtp.DisconnectAsync(quit: true, timeoutCts.Token);
+    }
+
+    private static async Task<NetworkStream> ConnectValidatedStreamAsync(
+        IPAddress[] addresses,
+        int port,
+        CancellationToken cancellationToken)
+    {
+        Exception? lastException = null;
+        foreach (var address in addresses)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true,
+            };
+            try
+            {
+                await socket.ConnectAsync(address, port, cancellationToken);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            {
+                socket.Dispose();
+                if (cancellationToken.IsCancellationRequested)
+                    throw;
+
+                lastException = ex;
+            }
+        }
+
+        throw new IOException(
+            $"Unable to establish SMTP TCP connection to validated host addresses on port {port}.",
+            lastException);
     }
 
     private static MimeMessage BuildMimeMessage(

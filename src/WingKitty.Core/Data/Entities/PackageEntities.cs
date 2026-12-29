@@ -107,6 +107,22 @@ public sealed class Blob
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public ICollection<Installer> Installers { get; set; } = [];
+    public ICollection<FeedBlob> FeedAssociations { get; set; } = [];
+}
+
+/// <summary>
+/// Tracks which feeds are authorized to reference a deduplicated CAS <see cref="Blob"/>
+/// (recorded on upload completion, MSI repackaging, icon extraction, and cross-feed promotion)
+/// to prevent cross-feed CAS IDOR exfiltration by guessing SHA-256 digests.
+/// </summary>
+public sealed class FeedBlob
+{
+    public Guid FeedId { get; set; }
+    public required string BlobSha256 { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public Feed Feed { get; set; } = null!;
+    public Blob Blob { get; set; } = null!;
 }
 
 public sealed class VersionApproval

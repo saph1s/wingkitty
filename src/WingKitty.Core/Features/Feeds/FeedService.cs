@@ -74,42 +74,83 @@ public sealed partial class FeedService(
             .FirstOrDefaultAsync(f => f.Slug == normalized, cancellationToken);
     }
 
-    public async Task<string[]?> GetAllowedCidrsBySlugAsync(string slug, CancellationToken cancellationToken = default)
+    public async Task<(bool Found, string[] AllowedCidrs)> TryGetAllowedCidrsBySlugAsync(
+        string slug,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(slug))
-            return null;
+            return (false, []);
 
+        var snapshot = await GetFeedCidrSnapshotAsync(cancellationToken);
         var normalized = slug.Trim().ToLowerInvariant();
-        return await cache.GetOrCreateAsync(
-            $"cidr:feed-slug:{normalized}",
-            normalized,
-            async (s, ct) => await db.Feeds
-                .AsNoTracking()
-                .Where(f => f.Slug == s)
-                .Select(f => f.AllowedCidrs)
-                .FirstOrDefaultAsync(ct),
-            CidrCacheOptions,
-            tags: [WingKittyCacheTags.Feed(normalized)],
-            cancellationToken: cancellationToken);
+        return snapshot.BySlug.TryGetValue(normalized, out var cidrs)
+            ? (true, cidrs)
+            : (false, []);
+    }
+
+    public async Task<(bool Found, string[] AllowedCidrs)> TryGetAllowedCidrsByIdAsync(
+        Guid feedId,
+        CancellationToken cancellationToken = default)
+    {
+        if (feedId == Guid.Empty)
+            return (false, []);
+
+        var snapshot = await GetFeedCidrSnapshotAsync(cancellationToken);
+        return snapshot.ById.TryGetValue(feedId, out var cidrs)
+            ? (true, cidrs)
+            : (false, []);
+    }
+
+    public async Task<bool> FeedSlugExistsCachedAsync(string slug, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+            return false;
+
+        var snapshot = await GetFeedCidrSnapshotAsync(cancellationToken);
+        return snapshot.BySlug.ContainsKey(slug.Trim().ToLowerInvariant());
+    }
+
+    public async Task<string[]?> GetAllowedCidrsBySlugAsync(string slug, CancellationToken cancellationToken = default)
+    {
+        var (found, cidrs) = await TryGetAllowedCidrsBySlugAsync(slug, cancellationToken);
+        return found ? cidrs : null;
     }
 
     public async Task<string[]?> GetAllowedCidrsByIdAsync(Guid feedId, CancellationToken cancellationToken = default)
     {
-        if (feedId == Guid.Empty)
-            return null;
-
-        return await cache.GetOrCreateAsync(
-            $"cidr:feed-id:{feedId:N}",
-            feedId,
-            async (id, ct) => await db.Feeds
-                .AsNoTracking()
-                .Where(f => f.Id == id)
-                .Select(f => f.AllowedCidrs)
-                .FirstOrDefaultAsync(ct),
-            CidrCacheOptions,
-            tags: [WingKittyCacheTags.FeedId(feedId)],
-            cancellationToken: cancellationToken);
+        var (found, cidrs) = await TryGetAllowedCidrsByIdAsync(feedId, cancellationToken);
+        return found ? cidrs : null;
     }
+
+    private Task<FeedCidrSnapshot> GetFeedCidrSnapshotAsync(CancellationToken cancellationToken) =>
+        // Cache a single compact feed-policy map instead of per-slug/per-id miss keys so unauthenticated
+        // requests with random slugs or UUIDs cannot pollute HybridCache.
+        cache.GetOrCreateAsync(
+            "cidr:all-feeds",
+            async ct =>
+            {
+                var rows = await db.Feeds
+                    .AsNoTracking()
+                    .Select(f => new { f.Id, f.Slug, f.AllowedCidrs })
+                    .ToListAsync(ct);
+
+                var bySlug = new Dictionary<string, string[]>(rows.Count, StringComparer.OrdinalIgnoreCase);
+                var byId = new Dictionary<Guid, string[]>(rows.Count);
+                foreach (var row in rows)
+                {
+                    bySlug[row.Slug] = row.AllowedCidrs;
+                    byId[row.Id] = row.AllowedCidrs;
+                }
+
+                return new FeedCidrSnapshot(bySlug, byId);
+            },
+            CidrCacheOptions,
+            tags: [WingKittyCacheTags.FeedsCatalog],
+            cancellationToken: cancellationToken).AsTask();
+
+    private sealed record FeedCidrSnapshot(
+        Dictionary<string, string[]> BySlug,
+        Dictionary<Guid, string[]> ById);
 
     public async Task<FeedSummaryDto?> GetSummaryBySlugAsync(string slug, CancellationToken cancellationToken = default)
     {
@@ -186,8 +227,7 @@ public sealed partial class FeedService(
 
         db.Feeds.Add(feed);
         await db.SaveChangesAsync(cancellationToken);
-        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
-        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feed.Id), cancellationToken);
+        await InvalidateFeedCacheAsync(feed.Slug, feed.Id, cancellationToken);
 
         return new FeedSummaryDto(
             feed.Id,
@@ -236,8 +276,7 @@ public sealed partial class FeedService(
         feed.UpdatedAt = timeProvider.GetUtcNow();
 
         await db.SaveChangesAsync(cancellationToken);
-        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
-        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feed.Id), cancellationToken);
+        await InvalidateFeedCacheAsync(feed.Slug, feed.Id, cancellationToken);
 
         return (await GetSummaryBySlugAsync(feed.Slug, cancellationToken))!;
     }
@@ -245,8 +284,38 @@ public sealed partial class FeedService(
     public async Task DeleteFeedAsync(string slug, CancellationToken cancellationToken = default)
     {
         var normalized = slug.Trim().ToLowerInvariant();
+        var isRelational = db.Database.IsRelational();
+        var ownsTx = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (isRelational)
+        {
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT 1 FROM feeds WHERE \"Slug\" = {normalized} FOR UPDATE",
+                cancellationToken);
+        }
+
         var feed = await db.Feeds.FirstOrDefaultAsync(f => f.Slug == normalized, cancellationToken)
                    ?? throw new KeyNotFoundException($"Feed '{normalized}' was not found.");
+
+        if (isRelational)
+        {
+            // Lock packages and child versions inside the transaction so concurrent version/package
+            // deletions cannot race blob RefCount decrements.
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT 1 FROM packages WHERE \"FeedId\" = {feed.Id} FOR UPDATE",
+                cancellationToken);
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                 SELECT pv."Id" FROM package_versions pv
+                 INNER JOIN packages p ON p."Id" = pv."PackageId"
+                 WHERE p."FeedId" = {feed.Id}
+                 FOR UPDATE OF pv
+                 """,
+                cancellationToken);
+        }
 
         if (feed.IsImmutable)
         {
@@ -283,11 +352,6 @@ public sealed partial class FeedService(
                 $"Feed '{normalized}' is attached to one or more Virtual feeds; detach it first.");
         }
 
-        var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
-        await using var tx = useTransaction
-            ? await db.Database.BeginTransactionAsync(cancellationToken)
-            : null;
-
         var installerBlobs = await db.Installers
             .AsNoTracking()
             .Where(i => i.PackageVersion.Package.FeedId == feed.Id && i.BlobSha256 != null)
@@ -308,8 +372,14 @@ public sealed partial class FeedService(
         if (tx is not null)
             await tx.CommitAsync(cancellationToken);
 
-        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(normalized), cancellationToken);
-        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feed.Id), cancellationToken);
+        await InvalidateFeedCacheAsync(normalized, feed.Id, cancellationToken);
+    }
+
+    private async Task InvalidateFeedCacheAsync(string feedSlug, Guid feedId, CancellationToken cancellationToken)
+    {
+        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedsCatalog, cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feedSlug), cancellationToken);
+        await cache.RemoveByTagAsync(WingKittyCacheTags.FeedId(feedId), cancellationToken);
     }
 
     private async Task<IReadOnlyList<FeedSummaryDto>> EnrichVirtualFeedCountsAsync(
@@ -334,7 +404,9 @@ public sealed partial class FeedService(
         var memberPkgStats = await db.Packages
             .AsNoTracking()
             .Where(p => targetFeedIds.Contains(p.FeedId) &&
-                        p.Versions.Any(v => v.Status == PackageVersionStatus.Published))
+                        p.Versions.Any(v =>
+                            v.Status == PackageVersionStatus.Published ||
+                            v.Status == PackageVersionStatus.Quarantined))
             .Select(p => new MemberPackageCount(
                 p.FeedId,
                 p.PackageIdentifier,
@@ -365,6 +437,7 @@ public sealed partial class FeedService(
         Dictionary<Guid, MemberPackageCount[]> byFeed)
     {
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visiblePackages = 0;
         var publishedVersions = 0;
 
         foreach (var targetFeedId in orderedTargetFeedIds)
@@ -373,10 +446,18 @@ public sealed partial class FeedService(
                 continue;
 
             foreach (var pkg in pkgs.Where(p => seenIds.Add(p.PackageIdentifier)))
-                publishedVersions += pkg.PublishedCount;
+            {
+                // A higher-priority feed with only Quarantined versions (PublishedCount == 0) shadows
+                // lower-priority feeds without adding a visible published package.
+                if (pkg.PublishedCount > 0)
+                {
+                    visiblePackages++;
+                    publishedVersions += pkg.PublishedCount;
+                }
+            }
         }
 
-        return (seenIds.Count, publishedVersions);
+        return (visiblePackages, publishedVersions);
     }
 
     private sealed record MemberPackageCount(Guid FeedId, string PackageIdentifier, int PublishedCount);

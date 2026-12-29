@@ -273,8 +273,15 @@ public sealed partial class UploadService(
         if (normalizedExpected is not null &&
             !string.Equals(stored.Sha256, normalizedExpected, StringComparison.OrdinalIgnoreCase))
         {
-            // Do not delete shared CAS key here to avoid racing another concurrent valid upload of the same content;
-            // unreferenced CAS blobs are safely collected by retention GC.
+            // Register the CAS object with RefCount=0 (and NO feed_blobs association) so DB-driven GC can
+            // safely collect it without racing concurrent uploads of identical content.
+            await blobRegistry.RegisterOrDeduplicateAsync(
+                stored,
+                session.FileName,
+                session.ContentType,
+                incrementRefCount: false,
+                CancellationToken.None);
+
             db.UploadSessions.Remove(session);
             await db.SaveChangesAsync(CancellationToken.None);
 
@@ -291,6 +298,8 @@ public sealed partial class UploadService(
             session.ContentType,
             incrementRefCount: false,
             cancellationToken);
+
+        await blobRegistry.AssociateWithFeedAsync(session.FeedId, registered.Blob.Sha256, cancellationToken);
 
         db.UploadSessions.Remove(session);
         await db.SaveChangesAsync(cancellationToken);
