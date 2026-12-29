@@ -114,7 +114,8 @@ public sealed class DownloadUrlGenerator(
             var cdnBase = opt.Storage.CdnBaseUrl.TrimEnd('/');
             var exp = timeProvider.GetUtcNow().Add(ttl).ToUnixTimeSeconds();
             var canonical = $"{target.BlobStorageKey}\n{exp}";
-            var signature = await signingKeyProvider.SignAsync(Encoding.UTF8.GetBytes(canonical), cancellationToken);
+            var signature =
+                await signingKeyProvider.SignCompactAsync(Encoding.UTF8.GetBytes(canonical), cancellationToken);
             var sigEncoded = Convert.ToBase64String(signature.Signature)
                 .TrimEnd('=')
                 .Replace('+', '-')
@@ -172,8 +173,10 @@ public sealed class DownloadUrlGenerator(
         if (!string.IsNullOrWhiteSpace(configuredBaseUrl))
             return configuredBaseUrl.TrimEnd('/');
 
-        return string.IsNullOrWhiteSpace(requestBaseUrl)
-            ? "https://localhost:8443"
-            : requestBaseUrl.TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(requestBaseUrl))
+            return requestBaseUrl.TrimEnd('/');
+
+        throw new InvalidOperationException(
+            "Either WingKitty:PublicBaseUrl or requestBaseUrl must be provided to generate download URLs.");
     }
 }

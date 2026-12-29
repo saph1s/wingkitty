@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261226035427_UseCitextForCaseInsensitiveKeys";
+    public override string LastMigrationId => "20261229011314_AddPhase2GovernanceAndAuditCheckpoints";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -47,6 +47,56 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.ToTable("data_protection_keys");
+            });
+
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.AuditCheckpoint", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasDefaultValueSql("uuidv7()");
+
+                b.Property<string>("Algorithm")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("EventCount")
+                    .HasColumnType("integer");
+
+                b.Property<Guid?>("FromEventId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("HeadHashSha512")
+                    .IsRequired()
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)");
+
+                b.Property<string>("SignatureBase64")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("SigningKeyId")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<Guid>("ToEventId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CreatedAt");
+
+                b.HasIndex("SigningKeyId");
+
+                b.HasIndex("ToEventId")
+                    .IsUnique();
+
+                b.ToTable("audit_checkpoints");
             });
 
         modelBuilder.Entity("WingKitty.Core.Data.Entities.AuditEvent", b =>
@@ -89,6 +139,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(64)
                     .HasColumnType("character varying(64)");
 
+                b.Property<long>("SequenceNumber")
+                    .HasColumnType("bigint");
+
                 b.Property<string>("SourceIp")
                     .HasMaxLength(64)
                     .HasColumnType("character varying(64)");
@@ -98,7 +151,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("SequenceNumber")
+                    .IsUnique();
+
                 b.HasIndex("Timestamp");
+
+                b.HasIndex("Action", "SequenceNumber");
 
                 b.HasIndex("ResourceType", "ResourceId");
 
@@ -190,6 +248,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("AllowAnonymousCatalog")
                     .HasColumnType("boolean");
 
+                b.PrimitiveCollection<string[]>("AllowedAuthenticodeThumbprints")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
                 b.PrimitiveCollection<string[]>("AllowedCidrs")
                     .IsRequired()
                     .HasColumnType("text[]");
@@ -221,6 +283,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
 
+                b.Property<bool>("IsImmutable")
+                    .HasColumnType("boolean");
+
                 b.Property<bool>("MirrorRehostBinaries")
                     .HasColumnType("boolean");
 
@@ -247,6 +312,25 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("feeds");
+            });
+
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedBlob", b =>
+            {
+                b.Property<Guid>("FeedId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("BlobSha256")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("FeedId", "BlobSha256");
+
+                b.HasIndex("BlobSha256");
+
+                b.ToTable("feed_blobs");
             });
 
         modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedToken", b =>
@@ -473,6 +557,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     {
                         b1.Property<string>("DigestAlgorithm");
 
+                        b1.Property<bool>("HasCodeSigningEku");
+
+                        b1.Property<bool>("IsChainTrusted");
+
+                        b1.Property<bool>("IsCryptographicallyValid");
+
                         b1.Property<bool>("IsPostQuantum");
 
                         b1.Property<bool>("IsSigned");
@@ -480,6 +570,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                         b1.Property<string>("Issuer");
 
                         b1.Property<DateTimeOffset?>("NotAfter");
+
+                        b1.Property<DateTimeOffset?>("NotBefore");
 
                         b1.Property<string>("SignatureAlgorithmOid");
 
@@ -673,6 +765,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(128)
                     .HasColumnType("character varying(128)");
 
+                b.Property<uint>("xmin")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
+
                 b.HasKey("Id");
 
                 var index = b.HasIndex("Commands");
@@ -694,6 +792,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("PackageId", "Version")
                     .IsUnique();
+
+                b.HasIndex("Status", "CreatedAt");
 
                 b.HasIndex("PackageId", "Status", "NormalizedVersion");
 
@@ -1219,6 +1319,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("FeedId");
+
+                b.HasIndex("Enabled", "FeedId");
+
                 b.ToTable("webhooks");
             });
 
@@ -1258,7 +1362,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("AttemptedAt");
 
-                b.HasIndex("WebhookId");
+                b.HasIndex("WebhookId", "AttemptedAt");
 
                 b.ToTable("webhook_deliveries");
             });
@@ -1309,6 +1413,25 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("workstation_profiles");
+            });
+
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedBlob", b =>
+            {
+                b.HasOne("WingKitty.Core.Data.Entities.Blob", "Blob")
+                    .WithMany("FeedAssociations")
+                    .HasForeignKey("BlobSha256")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("WingKitty.Core.Data.Entities.Feed", "Feed")
+                    .WithMany()
+                    .HasForeignKey("FeedId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Blob");
+
+                b.Navigation("Feed");
             });
 
         modelBuilder.Entity("WingKitty.Core.Data.Entities.FeedToken", b =>
@@ -1476,6 +1599,16 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("VirtualFeed");
             });
 
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.Webhook", b =>
+            {
+                b.HasOne("WingKitty.Core.Data.Entities.Feed", "Feed")
+                    .WithMany()
+                    .HasForeignKey("FeedId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.Navigation("Feed");
+            });
+
         modelBuilder.Entity("WingKitty.Core.Data.Entities.WebhookDelivery", b =>
             {
                 b.HasOne("WingKitty.Core.Data.Entities.Webhook", "Webhook")
@@ -1499,6 +1632,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("WingKitty.Core.Data.Entities.Blob", b =>
             {
+                b.Navigation("FeedAssociations");
+
                 b.Navigation("Installers");
             });
 

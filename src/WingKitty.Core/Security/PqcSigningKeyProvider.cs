@@ -12,6 +12,7 @@ namespace WingKitty.Core.Security;
 /// Crypto-agile signing key provider backed by PostgreSQL <c>signing_keys</c>.
 /// Prefers native .NET 11 NIST Post-Quantum <c>ML-DSA-65</c> (FIPS 204) when supported by the
 /// runtime OpenSSL 3.5+ / CNG provider, with automatic fallback to <c>ES384</c> (ECDSA P-384).
+/// Also maintains a compact <c>ES384</c> key for URL-length-bounded CDN tokens.
 /// </summary>
 public sealed class PqcSigningKeyProvider(
     AppDbContext dbContext,
@@ -35,39 +36,33 @@ public sealed class PqcSigningKeyProvider(
         ReadOnlyMemory<byte> payload,
         CancellationToken cancellationToken = default)
     {
-        var activeKey = await GetOrCreateActiveKeyAsync(cancellationToken);
-        var privateKeyBytes = await encryptor.DecryptAsync(
-            activeKey.EncryptedPrivateKey,
-            KeyEnvelopePurpose,
-            cancellationToken);
+        var activeKey = await GetOrCreateActiveKeyAsync(ActiveAlgorithmName, cancellationToken);
+        return await SignWithKeyAsync(activeKey, payload, cancellationToken);
+    }
 
-        try
-        {
-            var signature = activeKey.Algorithm switch
-            {
-                AlgMlDsa65 => SignMlDsa65(privateKeyBytes, payload.Span),
-                AlgEcdsaP384 => SignEcdsaP384(privateKeyBytes, payload.Span),
-                _ => throw new NotSupportedException($"Unsupported signing algorithm '{activeKey.Algorithm}'."),
-            };
-
-            return new SignatureEnvelope(activeKey.KeyId, activeKey.Algorithm, signature);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(privateKeyBytes);
-        }
+    public async Task<SignatureEnvelope> SignCompactAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken = default)
+    {
+        // CDN query-string tokens require compact signatures (<200 chars), whereas ML-DSA-65 is 4.4 KB.
+        var compactKey = await GetOrCreateActiveKeyAsync(AlgEcdsaP384, cancellationToken);
+        return await SignWithKeyAsync(compactKey, payload, cancellationToken);
     }
 
     public async Task<bool> VerifyAsync(
         ReadOnlyMemory<byte> payload,
         SignatureEnvelope signature,
+        bool allowRetiredKeys = false,
         CancellationToken cancellationToken = default)
     {
-        var key = await dbContext.SigningKeys
+        var query = dbContext.SigningKeys
             .AsNoTracking()
-            .FirstOrDefaultAsync(
-                k => k.KeyId == signature.KeyId && k.Status != SigningKeyStatus.Retired,
-                cancellationToken);
+            .Where(k => k.KeyId == signature.KeyId);
+
+        if (!allowRetiredKeys)
+            query = query.Where(k => k.Status != SigningKeyStatus.Retired);
+
+        var key = await query.FirstOrDefaultAsync(cancellationToken);
 
         if (key is null || !string.Equals(key.Algorithm, signature.Algorithm, StringComparison.Ordinal))
             return false;
@@ -99,21 +94,51 @@ public sealed class PqcSigningKeyProvider(
             .ToArray();
     }
 
-    private async Task<SigningKey> GetOrCreateActiveKeyAsync(CancellationToken cancellationToken)
+    private async Task<SignatureEnvelope> SignWithKeyAsync(
+        SigningKey activeKey,
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken)
+    {
+        var privateKeyBytes = await encryptor.DecryptAsync(
+            activeKey.EncryptedPrivateKey,
+            KeyEnvelopePurpose,
+            cancellationToken);
+
+        try
+        {
+            var signature = activeKey.Algorithm switch
+            {
+                AlgMlDsa65 => SignMlDsa65(privateKeyBytes, payload.Span),
+                AlgEcdsaP384 => SignEcdsaP384(privateKeyBytes, payload.Span),
+                _ => throw new NotSupportedException($"Unsupported signing algorithm '{activeKey.Algorithm}'."),
+            };
+
+            return new SignatureEnvelope(activeKey.KeyId, activeKey.Algorithm, signature);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privateKeyBytes);
+        }
+    }
+
+    private async Task<SigningKey> GetOrCreateActiveKeyAsync(string algorithm, CancellationToken cancellationToken)
     {
         var active = await dbContext.SigningKeys
             .OrderByDescending(k => k.CreatedAt)
-            .FirstOrDefaultAsync(k => k.Status == SigningKeyStatus.Active, cancellationToken);
+            .FirstOrDefaultAsync(
+                k => k.Status == SigningKeyStatus.Active && k.Algorithm == algorithm,
+                cancellationToken);
 
         if (active is not null)
             return active;
 
-        var useTransaction = dbContext.Database.IsRelational() && dbContext.Database.CurrentTransaction is null;
-        await using var tx = useTransaction
+        var isRelational = dbContext.Database.IsRelational();
+        var ownsTransaction = isRelational && dbContext.Database.CurrentTransaction is null;
+        await using var tx = ownsTransaction
             ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        if (useTransaction)
+        if (isRelational)
         {
             await dbContext.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock({SigningKeyAdvisoryLockId})",
@@ -121,16 +146,19 @@ public sealed class PqcSigningKeyProvider(
 
             active = await dbContext.SigningKeys
                 .OrderByDescending(k => k.CreatedAt)
-                .FirstOrDefaultAsync(k => k.Status == SigningKeyStatus.Active, cancellationToken);
+                .FirstOrDefaultAsync(
+                    k => k.Status == SigningKeyStatus.Active && k.Algorithm == algorithm,
+                    cancellationToken);
             if (active is not null)
             {
-                await tx!.CommitAsync(cancellationToken);
+                if (tx is not null)
+                    await tx.CommitAsync(cancellationToken);
+
                 return active;
             }
         }
 
         var now = timeProvider.GetUtcNow();
-        var algorithm = ActiveAlgorithmName;
         var keyId = $"wk-{now:yyyyMMdd}-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6))}";
 
         var (publicPem, privateBytes) = algorithm switch

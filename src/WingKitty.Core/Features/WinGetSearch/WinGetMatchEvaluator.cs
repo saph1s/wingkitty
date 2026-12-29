@@ -21,7 +21,7 @@ internal sealed record SearchCandidateVersion(
     string[] Tags,
     string[] Monikers,
     string[] Commands,
-    string ManifestJson,
+    string? ManifestJson,
     List<SearchCandidateInstaller> Installers);
 
 internal sealed record SearchCandidateInstaller(
@@ -228,8 +228,11 @@ public static class WinGetMatchEvaluator
         return sb.ToString();
     }
 
-    private static bool VersionMatchesMarket(string manifestJson, string market)
+    private static bool VersionMatchesMarket(string? manifestJson, string market)
     {
+        if (string.IsNullOrWhiteSpace(manifestJson))
+            return true;
+
         var parsed = WinGetJsonSerializer.Deserialize<ManifestVersion>(manifestJson);
         if (parsed?.Installers is not { Count: > 0 })
             return true;

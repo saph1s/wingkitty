@@ -17,6 +17,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<PackageVersion> PackageVersions => Set<PackageVersion>();
     public DbSet<Installer> Installers => Set<Installer>();
     public DbSet<Blob> Blobs => Set<Blob>();
+    public DbSet<FeedBlob> FeedBlobs => Set<FeedBlob>();
     public DbSet<VersionApproval> VersionApprovals => Set<VersionApproval>();
 
     public DbSet<User> Users => Set<User>();
@@ -29,6 +30,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<WorkstationProfile> WorkstationProfiles => Set<WorkstationProfile>();
     public DbSet<ProfileItem> ProfileItems => Set<ProfileItem>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<AuditCheckpoint> AuditCheckpoints => Set<AuditCheckpoint>();
     public DbSet<SigningKey> SigningKeys => Set<SigningKey>();
     public DbSet<Webhook> Webhooks => Set<Webhook>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
@@ -143,8 +145,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.QuarantineReason).HasMaxLength(1024);
             entity.Property(x => x.DefaultLocale).HasMaxLength(20).IsRequired();
             entity.Property(x => x.ManifestJson).HasColumnType("jsonb").IsRequired();
+            entity.Property<uint>("xmin").IsRowVersion();
             entity.HasIndex(x => new { x.PackageId, x.Version }).IsUnique();
             entity.HasIndex(x => new { x.PackageId, x.Status, x.NormalizedVersion });
+            entity.HasIndex(x => new { x.Status, x.CreatedAt });
             entity.HasIndex(x => x.SearchText)
                 .HasMethod("gin")
                 .HasOperators("gin_trgm_ops");
@@ -168,6 +172,22 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.OriginalFileName).HasMaxLength(512).IsRequired();
             entity.Property(x => x.ContentType).HasMaxLength(256).IsRequired();
             entity.HasIndex(x => x.Sha512);
+        });
+
+        modelBuilder.Entity<FeedBlob>(entity =>
+        {
+            entity.ToTable("feed_blobs");
+            entity.HasKey(x => new { x.FeedId, x.BlobSha256 });
+            entity.Property(x => x.BlobSha256).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.BlobSha256);
+            entity.HasOne(x => x.Feed)
+                .WithMany()
+                .HasForeignKey(x => x.FeedId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Blob)
+                .WithMany(b => b.FeedAssociations)
+                .HasForeignKey(x => x.BlobSha256)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Installer>(entity =>
@@ -375,8 +395,24 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.SourceIp).HasMaxLength(64);
             entity.Property(x => x.PreviousHashSha512).HasMaxLength(128);
             entity.Property(x => x.EntryHashSha512).HasMaxLength(128);
+            entity.HasIndex(x => x.SequenceNumber).IsUnique();
             entity.HasIndex(x => x.Timestamp);
+            entity.HasIndex(x => new { x.Action, x.SequenceNumber });
             entity.HasIndex(x => new { x.ResourceType, x.ResourceId });
+        });
+
+        modelBuilder.Entity<AuditCheckpoint>(entity =>
+        {
+            entity.ToTable("audit_checkpoints");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
+            entity.Property(x => x.HeadHashSha512).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.SigningKeyId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Algorithm).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.SignatureBase64).IsRequired();
+            entity.HasIndex(x => x.ToEventId).IsUnique();
+            entity.HasIndex(x => x.CreatedAt);
+            entity.HasIndex(x => x.SigningKeyId);
         });
 
         modelBuilder.Entity<SigningKey>(entity =>
@@ -398,6 +434,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
             entity.Property(x => x.Name).HasMaxLength(128).IsRequired();
             entity.Property(x => x.Provider).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => new { x.Enabled, x.FeedId });
+            entity.HasOne(x => x.Feed)
+                .WithMany()
+                .HasForeignKey(x => x.FeedId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<WebhookDelivery>(entity =>
@@ -409,6 +450,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.ErrorMessage).HasMaxLength(2048);
             entity.HasIndex(x => x.AttemptedAt);
+            entity.HasIndex(x => new { x.WebhookId, x.AttemptedAt });
             entity.HasOne(x => x.Webhook)
                 .WithMany(w => w.Deliveries)
                 .HasForeignKey(x => x.WebhookId)

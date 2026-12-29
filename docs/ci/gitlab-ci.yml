@@ -1,0 +1,60 @@
+# GitLab CI template for publishing and promoting Windows installers to WingKitty.
+# Include this file or copy jobs into your project's `.gitlab-ci.yml`.
+#
+# Prerequisites:
+#   Provide a runner image containing the `wingkitty` CLI binary and `msitools` (for `.msi` inspection),
+#   or override `image` / `before_script` to download the published `wingkitty` release binary.
+#
+# Required CI/CD variables (masked & protected):
+#   WINGKITTY_SERVER                - e.g. https://winget.corp.local
+#   WINGKITTY_DEV_FEED_ID           - Target feed UUID
+#   WINGKITTY_DEV_PUSH_TOKEN        - FeedToken with `feed:push` scope
+#   WINGKITTY_PROD_PROMOTE_TOKEN    - FeedToken with `feed:promote` scope on prod
+#   WINGKITTY_DEV_READ_TOKEN        - FeedToken with `feed:read` scope on dev (if private)
+
+stages:
+  - build
+  - winget-push
+  - winget-promote
+
+.wingkitty-base:
+  image: mcr.microsoft.com/dotnet/sdk:11.0
+  variables:
+    WINGKITTY_BIN: "wingkitty"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends msitools && rm -rf /var/lib/apt/lists/*
+    - command -v "${WINGKITTY_BIN}" >/dev/null 2>&1 || { echo "Install or mount the wingkitty CLI binary on PATH (or set WINGKITTY_BIN)."; exit 1; }
+
+winget:push:dev:
+  extends: .wingkitty-base
+  stage: winget-push
+  variables:
+    # Pass tokens via environment variables instead of CLI args to avoid /proc/<pid>/cmdline exposure.
+    WINGKITTY_TOKEN: "${WINGKITTY_DEV_PUSH_TOKEN}"
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - ${WINGKITTY_BIN} analyze "./dist/${APP_INSTALLER}" --json --require-signed
+    - |
+      ${WINGKITTY_BIN} push "./dist/${APP_INSTALLER}" \
+        --feed "corp-dev" \
+        --id "${WINGET_PACKAGE_ID}" \
+        --version "${CI_COMMIT_TAG#v}"
+
+winget:promote:prod:
+  extends: .wingkitty-base
+  stage: winget-promote
+  when: manual
+  variables:
+    WINGKITTY_TOKEN: "${WINGKITTY_PROD_PROMOTE_TOKEN}"
+    WINGKITTY_SOURCE_TOKEN: "${WINGKITTY_DEV_READ_TOKEN}"
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - |
+      ${WINGKITTY_BIN} promote \
+        --from "corp-dev" \
+        --to "corp-prod" \
+        --id "${WINGET_PACKAGE_ID}" \
+        --version "${CI_COMMIT_TAG#v}" \
+        --comment "GitLab pipeline ${CI_PIPELINE_URL}"

@@ -15,13 +15,17 @@ public sealed class InstallerSwitchesRecord
 public sealed class InstallerAuthenticodeRecord
 {
     public bool IsSigned { get; set; }
+    public bool IsCryptographicallyValid { get; set; }
     public string? Subject { get; set; }
     public string? Issuer { get; set; }
     public string? Thumbprint { get; set; }
     public string? SignatureAlgorithmOid { get; set; }
     public string? DigestAlgorithm { get; set; }
     public bool IsPostQuantum { get; set; }
+    public DateTimeOffset? NotBefore { get; set; }
     public DateTimeOffset? NotAfter { get; set; }
+    public bool IsChainTrusted { get; set; }
+    public bool HasCodeSigningEku { get; set; }
 }
 
 public sealed class InstallerArpEntryRecord

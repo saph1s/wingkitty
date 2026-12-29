@@ -5,6 +5,7 @@
 
   <ItemGroup>
     <PackageReference Include="PeNet"/>
+    <PackageReference Include="System.Security.Cryptography.Pkcs"/>
   </ItemGroup>
 
   <ItemGroup>

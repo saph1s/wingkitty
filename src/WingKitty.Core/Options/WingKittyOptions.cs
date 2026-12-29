@@ -13,6 +13,7 @@ public sealed class WingKittyOptions
     public NetworkOptions Network { get; set; } = new();
     public AuthOptions Auth { get; set; } = new();
     public ObservabilityOptions Observability { get; set; } = new();
+    public NotificationsOptions Notifications { get; set; } = new();
 }
 
 public sealed class DatabaseOptions
@@ -31,6 +32,7 @@ public sealed class StorageOptions
     public int SignedUrlTtlMinutes { get; set; } = 15;
     public int UploadSessionTtlHours { get; set; } = 24;
     public long MaxChunkSizeBytes { get; set; } = 128L * 1024 * 1024;
+    public long MaxTotalUploadBytes { get; set; } = 10L * 1024 * 1024 * 1024;
     public S3StorageOptions S3 { get; set; } = new();
 }
 
@@ -50,6 +52,19 @@ public sealed class SecurityOptions
     public string? KekFile { get; set; }
     public string? SecretsDir { get; set; }
     public bool PreferPostQuantumSignatures { get; set; } = true;
+
+    /// <summary>
+    /// Optional paths to PEM/DER certificate files or directories containing enterprise Code Signing root CAs
+    /// trusted for Authenticode chain validation when a feed has <c>RequireAuthenticode</c> enabled without
+    /// pinned leaf thumbprints.
+    /// </summary>
+    public string[] TrustedAuthenticodeRootPaths { get; set; } = [];
+
+    /// <summary>
+    /// Enables online CRL/OCSP revocation checks during Authenticode X.509 chain validation.
+    /// Defaults to <see langword="false"/> for air-gapped / offline corporate networks.
+    /// </summary>
+    public bool CheckAuthenticodeRevocation { get; set; }
 }
 
 public sealed class NetworkOptions
@@ -58,14 +73,13 @@ public sealed class NetworkOptions
 
     /// <summary>
     /// Trusted reverse-proxy CIDR ranges allowed to supply X-Forwarded-For / X-Forwarded-Proto.
-    /// Restrict to your exact reverse-proxy / ingress CIDR in production deployments.
+    /// Defaults to loopback only; explicitly configure your reverse-proxy/ingress subnet in production
+    /// or container bridge deployments.
     /// </summary>
     public string[] KnownProxyNetworks { get; set; } =
     [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "fc00::/7",
+        "127.0.0.1/32",
+        "::1/128",
     ];
 }
 
@@ -100,4 +114,16 @@ public sealed class SentryOptions
     public string? Environment { get; set; }
     public double TracesSampleRate { get; set; } = 0.2;
     public bool SendDefaultPii { get; set; }
+}
+
+public sealed class NotificationsOptions
+{
+    public int HttpTimeoutSeconds { get; set; } = 10;
+    public int MaxRetries { get; set; } = 3;
+
+    /// <summary>
+    /// Allows outbound notification webhooks and SMTP relays to target private RFC1918/loopback addresses.
+    /// Defaults to <see langword="false"/> to protect against SSRF (enable explicitly for internal receivers).
+    /// </summary>
+    public bool AllowPrivateNetworkWebhooks { get; set; }
 }

@@ -65,3 +65,14 @@ public sealed record ImportYamlPackageRequest(
 public sealed record ChangeVersionStatusRequest(
     PackageVersionStatus TargetStatus,
     [property: StringLength(2000)] string? Comment = null);
+
+public sealed record RejectVersionRequest(
+    [property: Required, StringLength(2000, MinimumLength = 3)]
+    string Comment);
+
+public sealed record PromotePackageRequest(
+    [property: Required, StringLength(64, MinimumLength = 2)]
+    string TargetFeedSlug,
+    [property: StringLength(2000)] string? Comment = null);
+
+public sealed record SetVersionPinnedRequest(bool IsPinned);

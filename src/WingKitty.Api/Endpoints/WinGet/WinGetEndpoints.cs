@@ -76,6 +76,7 @@ public sealed class WinGetEndpoints : IEndpointModule
             wgContext.Feed,
             request,
             continuationToken,
+            httpContext.Connection.RemoteIpAddress,
             cancellationToken);
 
         return response is null || response.Data.Count == 0
@@ -105,7 +106,8 @@ public sealed class WinGetEndpoints : IEndpointModule
                 versionFilter,
                 channelFilter,
                 marketFilter,
-                requestBaseUrl),
+                requestBaseUrl,
+                httpContext.Connection.RemoteIpAddress),
             cancellationToken);
 
         return response is null

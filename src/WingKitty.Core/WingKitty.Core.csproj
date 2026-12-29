@@ -6,14 +6,20 @@
   <ItemGroup>
     <PackageReference Include="AWSSDK.S3"/>
     <PackageReference Include="Konscious.Security.Cryptography.Argon2"/>
+    <PackageReference Include="MailKit"/>
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore"/>
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.Extensions"/>
     <PackageReference Include="Microsoft.EntityFrameworkCore"/>
     <PackageReference Include="Microsoft.Extensions.Caching.Hybrid"/>
+    <PackageReference Include="Microsoft.Extensions.Http"/>
     <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions"/>
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL"/>
     <PackageReference Include="Quartz.Extensions.Hosting"/>
     <PackageReference Include="Quartz.Serialization.SystemTextJson"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="WingKitty.UnitTests"/>
   </ItemGroup>
 
   <ItemGroup>

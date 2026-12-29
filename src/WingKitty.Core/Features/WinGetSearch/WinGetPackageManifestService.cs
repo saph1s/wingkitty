@@ -1,9 +1,11 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using WingKitty.Core.Caching;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Security;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
@@ -17,7 +19,8 @@ public sealed record PackageManifestQuery(
     string? VersionFilter = null,
     string? ChannelFilter = null,
     string? MarketFilter = null,
-    string? RequestBaseUrl = null);
+    string? RequestBaseUrl = null,
+    IPAddress? RemoteIp = null);
 
 public sealed class WinGetPackageManifestService(
     AppDbContext db,
@@ -63,69 +66,13 @@ public sealed class WinGetPackageManifestService(
         if (cached is null || cached.Versions.Length == 0)
             return null;
 
-        var filteredVersions = new List<ManifestVersion>();
-
-        foreach (var ver in cached.Versions)
+        if (cached.SourceFeedAllowedCidrs.Length > 0 &&
+            !CidrAllowlist.IsIpAllowed(query.RemoteIp, cached.SourceFeedAllowedCidrs))
         {
-            if (!string.IsNullOrWhiteSpace(query.VersionFilter) &&
-                !WinGetVersionComparer.Instance.Equals(ver.Version, query.VersionFilter.Trim()))
-            {
-                continue;
-            }
-
-            if (!string.IsNullOrWhiteSpace(query.ChannelFilter) &&
-                !string.Equals(ver.Channel, query.ChannelFilter.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var manifestVersion = WinGetJsonSerializer.Deserialize<ManifestVersion>(ver.ManifestJson);
-            if (manifestVersion is null)
-                continue;
-
-            var resolvedInstallers = new List<InstallerManifest>();
-            var manifestInstallers = manifestVersion.Installers ?? [];
-
-            for (var i = 0; i < manifestInstallers.Count; i++)
-            {
-                var instManifest = manifestInstallers[i];
-                if (!string.IsNullOrWhiteSpace(query.MarketFilter) &&
-                    !WinGetMatchEvaluator.MatchesMarket(instManifest.Markets, query.MarketFilter.Trim()))
-                {
-                    continue;
-                }
-
-                var instData = MatchInstallerData(instManifest, ver.Installers, i);
-                var freshUrl = instData is not null
-                    ? await downloadUrlGenerator.GenerateInstallerUrlAsync(
-                        new DownloadUrlTarget(
-                            feed.Id,
-                            feed.DeliveryMode,
-                            cached.PackageId,
-                            ver.Version,
-                            instData.ExternalUrl,
-                            instData.BlobSha256,
-                            instData.BlobStorageKey,
-                            instData.BlobOriginalFileName),
-                        query.RequestBaseUrl,
-                        cancellationToken)
-                    : instManifest.InstallerUrl;
-
-                resolvedInstallers.Add(instManifest with
-                {
-                    InstallerUrl = freshUrl ?? instManifest.InstallerUrl,
-                });
-            }
-
-            if (manifestInstallers.Count > 0 && resolvedInstallers.Count == 0)
-                continue;
-
-            filteredVersions.Add(manifestVersion with
-            {
-                Installers = resolvedInstallers.Count > 0 ? resolvedInstallers : null,
-            });
+            return null;
         }
 
+        var filteredVersions = await BuildFilteredVersionsAsync(feed, cached, query, cancellationToken);
         if (filteredVersions.Count == 0)
             return null;
 
@@ -145,6 +92,85 @@ public sealed class WinGetPackageManifestService(
         };
     }
 
+    private async Task<List<ManifestVersion>> BuildFilteredVersionsAsync(
+        Feed feed,
+        CachedPackageRecord cached,
+        PackageManifestQuery query,
+        CancellationToken cancellationToken)
+    {
+        var filteredVersions = new List<ManifestVersion>();
+
+        foreach (var ver in cached.Versions.Where(v => MatchesVersionFilters(v, query)))
+        {
+            var resolved = await ResolveVersionManifestAsync(feed, cached.PackageId, ver, query, cancellationToken);
+            if (resolved is not null)
+                filteredVersions.Add(resolved);
+        }
+
+        return filteredVersions;
+    }
+
+    private static bool MatchesVersionFilters(CachedVersionRecord ver, PackageManifestQuery query)
+    {
+        if (!string.IsNullOrWhiteSpace(query.VersionFilter) &&
+            !WinGetVersionComparer.Instance.Equals(ver.Version, query.VersionFilter.Trim()))
+        {
+            return false;
+        }
+
+        return string.IsNullOrWhiteSpace(query.ChannelFilter) ||
+               string.Equals(ver.Channel, query.ChannelFilter.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<ManifestVersion?> ResolveVersionManifestAsync(
+        Feed feed,
+        Guid packageId,
+        CachedVersionRecord ver,
+        PackageManifestQuery query,
+        CancellationToken cancellationToken)
+    {
+        var manifestVersion = WinGetJsonSerializer.Deserialize<ManifestVersion>(ver.ManifestJson);
+        if (manifestVersion is null)
+            return null;
+
+        var manifestInstallers = manifestVersion.Installers ?? [];
+        var resolvedInstallers = new List<InstallerManifest>(manifestInstallers.Count);
+        var marketFilter = query.MarketFilter?.Trim();
+
+        for (var i = 0; i < manifestInstallers.Count; i++)
+        {
+            var instManifest = manifestInstallers[i];
+            if (!string.IsNullOrEmpty(marketFilter) &&
+                !WinGetMatchEvaluator.MatchesMarket(instManifest.Markets, marketFilter))
+            {
+                continue;
+            }
+
+            var instData = MatchInstallerData(instManifest, ver.Installers, i);
+            var freshUrl = instData is not null
+                ? await downloadUrlGenerator.GenerateInstallerUrlAsync(
+                    new DownloadUrlTarget(
+                        feed.Id,
+                        feed.DeliveryMode,
+                        packageId,
+                        ver.Version,
+                        instData.ExternalUrl,
+                        instData.BlobSha256,
+                        instData.BlobStorageKey,
+                        instData.BlobOriginalFileName),
+                    query.RequestBaseUrl,
+                    cancellationToken)
+                : instManifest.InstallerUrl;
+
+            resolvedInstallers.Add(instManifest with { InstallerUrl = freshUrl ?? instManifest.InstallerUrl });
+        }
+
+        if (manifestInstallers.Count > 0 && resolvedInstallers.Count == 0)
+            return null;
+
+        return manifestVersion with { Installers = resolvedInstallers.Count > 0 ? resolvedInstallers : null };
+    }
+
     private async Task<CachedPackageRecord?> LoadCanonicalPackageAsync(
         List<ResolvedTargetFeed> targetFeeds,
         string packageIdentifier,
@@ -153,13 +179,15 @@ public sealed class WinGetPackageManifestService(
         var targetFeedIds = targetFeeds.Select(t => t.Id).ToArray();
         var packages = await db.Packages
             .AsNoTracking()
-            .AsSplitQuery()
             .Where(p => targetFeedIds.Contains(p.FeedId) && p.PackageIdentifier == packageIdentifier)
+            .OrderBy(p => p.Id)
+            .AsSplitQuery()
             .Select(p => new
             {
                 p.Id,
                 p.FeedId,
                 p.PackageIdentifier,
+                HasQuarantined = p.Versions.Any(v => v.Status == PackageVersionStatus.Quarantined),
                 Versions = p.Versions
                     .Where(v => v.Status == PackageVersionStatus.Published)
                     .Select(v => new
@@ -184,20 +212,24 @@ public sealed class WinGetPackageManifestService(
             .Select((id, idx) => (id, idx))
             .ToDictionary(x => x.id, x => x.idx);
 
+        // Pick highest-priority member owning this package (Published OR Quarantined).
+        // If that owner has only Quarantined versions, return null instead of falling through to lower-priority feeds.
         var package = packages
-            .Where(p => p.Versions.Count > 0)
+            .Where(p => p.Versions.Count > 0 || p.HasQuarantined)
             .OrderBy(p => priorityMap.GetValueOrDefault(p.FeedId, int.MaxValue))
             .FirstOrDefault();
 
-        if (package is null)
+        if (package is null || package.Versions.Count == 0)
             return null;
+
+        var sourceCidrs = targetFeeds.FirstOrDefault(t => t.Id == package.FeedId)?.AllowedCidrs ?? [];
 
         var orderedVersions = package.Versions
             .OrderByDescending(v => v.Version, WinGetVersionComparer.Instance)
             .Select(v => new CachedVersionRecord(v.Version, v.Channel, v.ManifestJson, v.Installers))
             .ToArray();
 
-        return new CachedPackageRecord(package.Id, package.PackageIdentifier, orderedVersions);
+        return new CachedPackageRecord(package.Id, package.PackageIdentifier, sourceCidrs, orderedVersions);
     }
 
     private static CachedInstallerRecord? MatchInstallerData(
@@ -228,6 +260,7 @@ public sealed class WinGetPackageManifestService(
     private sealed record CachedPackageRecord(
         Guid PackageId,
         string PackageIdentifier,
+        string[] SourceFeedAllowedCidrs,
         CachedVersionRecord[] Versions);
 
     private sealed record CachedVersionRecord(

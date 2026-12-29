@@ -6,6 +6,7 @@ using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
+using WingKitty.Core.Security;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
 
@@ -33,6 +34,7 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
     public async Task InvokeAsync(
         HttpContext context,
         AppDbContext db,
+        FeedService feedService,
         FeedTokenService tokenService,
         HybridCache cache)
     {
@@ -42,6 +44,10 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
             return;
         }
 
+        var requestedVersion = context.Request.Headers["Version"].FirstOrDefault();
+        var negotiated = WinGetApiVersion.Negotiate(requestedVersion);
+        context.Response.Headers["Version"] = negotiated.ToString();
+
         if (!TryParseWinGetRoute(context.Request.Path.Value, out var feedSlug, out var urlToken))
         {
             await WriteWinGetErrorAsync(context, StatusCodes.Status404NotFound, "Invalid WinGet source route.");
@@ -49,6 +55,15 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
         }
 
         var normalizedSlug = feedSlug.ToLowerInvariant();
+        // Check the compact catalog snapshot before per-feed HybridCache lookup so unauthenticated
+        // requests with random nonexistent slugs cannot pollute cache memory with negative entries.
+        if (!await feedService.FeedSlugExistsCachedAsync(normalizedSlug, context.RequestAborted))
+        {
+            await WriteWinGetErrorAsync(context, StatusCodes.Status404NotFound,
+                $"Source feed '{feedSlug}' was not found.");
+            return;
+        }
+
         var feed = await cache.GetOrCreateAsync(
             $"wg:feed:{normalizedSlug}",
             normalizedSlug,
@@ -114,8 +129,6 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
                 return;
         }
 
-        var requestedVersion = context.Request.Headers["Version"].FirstOrDefault();
-        var negotiated = WinGetApiVersion.Negotiate(requestedVersion);
         context.Items[ContextItemKey] = new WinGetRequestContext(feed, negotiated);
 
         await next(context);
@@ -150,19 +163,8 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
         return false;
     }
 
-    public static bool IsIpAllowed(IPAddress? remoteIp, IReadOnlyList<string> allowedCidrs)
-    {
-        if (allowedCidrs.Count == 0)
-            return true;
-
-        if (remoteIp is null)
-            return false;
-
-        var normalizedIp = remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp;
-        return allowedCidrs.Any(raw =>
-            (IPNetwork.TryParse(raw, out var network) && network.Contains(normalizedIp)) ||
-            (IPAddress.TryParse(raw, out var exactIp) && exactIp.Equals(normalizedIp)));
-    }
+    public static bool IsIpAllowed(IPAddress? remoteIp, IReadOnlyList<string> allowedCidrs) =>
+        CidrAllowlist.IsIpAllowed(remoteIp, allowedCidrs);
 
     private static string? ExtractHeaderToken(IHeaderDictionary headers)
     {
@@ -190,6 +192,12 @@ public sealed class WinGetAuthMiddleware(RequestDelegate next)
 
     public static async Task WriteWinGetErrorAsync(HttpContext context, int statusCode, string message)
     {
+        if (!context.Response.Headers.ContainsKey("Version"))
+        {
+            var negotiated = WinGetApiVersion.Negotiate(context.Request.Headers["Version"].FirstOrDefault());
+            context.Response.Headers["Version"] = negotiated.ToString();
+        }
+
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json; charset=utf-8";
         IReadOnlyList<WinGetError> errors = [new WinGetError(statusCode, message)];

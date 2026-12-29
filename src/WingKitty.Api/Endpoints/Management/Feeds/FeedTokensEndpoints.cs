@@ -1,5 +1,7 @@
+using System.Globalization;
 using WingKitty.Api.Infrastructure;
 using WingKitty.Core.Features.Feeds;
+using WingKitty.Core.Features.Notifications;
 using WingKitty.Core.Features.Rbac;
 using WingKitty.Core.Security;
 
@@ -58,6 +60,9 @@ public sealed class FeedTokensEndpoints : IEndpointModule
         FeedTokenService tokenService,
         CancellationToken ct)
     {
+        if (!httpContext.User.GetUserId().HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
@@ -69,6 +74,11 @@ public sealed class FeedTokensEndpoints : IEndpointModule
 
         var issued = await tokenService.CreateTokenAsync(
             feed.Id, request.Name, request.Scopes, request.ExpiresAt, userId, ct);
+
+        await EndpointAuth.RecordAuditAsync(
+            httpContext, "feed.token_created", "FeedToken", $"{feed.Slug}/{issued.Token.Id}",
+            new { issued.Token.Name, issued.Token.Prefix, issued.Token.Scopes }, ct: ct);
+
         return Results.Created($"/api/v1/feeds/{feed.Slug}/tokens/{issued.Token.Id}", issued);
     }
 
@@ -92,6 +102,22 @@ public sealed class FeedTokensEndpoints : IEndpointModule
             return denied;
 
         var rotated = await tokenService.RotateTokenAsync(feed.Id, tokenId, request.GraceHours, userId, ct);
+        await EndpointAuth.RecordAuditAsync(
+            httpContext, "feed.token_rotated", "FeedToken", $"{feed.Slug}/{tokenId}",
+            new { request.GraceHours, newTokenPrefix = rotated.NewToken.Prefix }, ct: ct);
+        await EndpointAuth.DispatchNotificationAsync(
+            httpContext,
+            NotificationEventTypes.FeedTokenRotated,
+            $"Feed token rotated on {feed.Slug}",
+            $"Token '{rotated.NewToken.Name}' rotated with {request.GraceHours}h grace period.",
+            feed.Id,
+            new Dictionary<string, string>
+            {
+                ["Feed"] = feed.Slug,
+                ["TokenName"] = rotated.NewToken.Name,
+                ["GraceHours"] = request.GraceHours.ToString(CultureInfo.InvariantCulture),
+            },
+            ct);
         return Results.Ok(rotated);
     }
 
@@ -104,6 +130,9 @@ public sealed class FeedTokensEndpoints : IEndpointModule
         FeedTokenService tokenService,
         CancellationToken ct)
     {
+        if (!httpContext.User.GetUserId().HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
@@ -114,6 +143,8 @@ public sealed class FeedTokensEndpoints : IEndpointModule
             return denied;
 
         await tokenService.RevokeTokenAsync(feed.Id, tokenId, ct);
+        await EndpointAuth.RecordAuditAsync(
+            httpContext, "feed.token_revoked", "FeedToken", $"{feed.Slug}/{tokenId}", ct: ct);
         return Results.NoContent();
     }
 }

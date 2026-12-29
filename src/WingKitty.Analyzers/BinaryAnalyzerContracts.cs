@@ -1,5 +1,9 @@
 namespace WingKitty.Analyzers;
 
+public sealed record AuthenticodeTrustOptions(
+    IReadOnlyList<string>? TrustedRootCertificatePaths = null,
+    bool CheckCertificateRevocation = false);
+
 public sealed record AuthenticodeSignatureInfo(
     bool IsSigned,
     bool IsCryptographicallyValid,
@@ -10,7 +14,9 @@ public sealed record AuthenticodeSignatureInfo(
     string? DigestAlgorithm,
     bool IsPostQuantum,
     DateTimeOffset? NotBefore,
-    DateTimeOffset? NotAfter);
+    DateTimeOffset? NotAfter,
+    bool IsChainTrusted = false,
+    bool HasCodeSigningEku = false);
 
 public sealed record BinaryAnalysisResult(
     string DetectedInstallerType,
@@ -24,7 +30,10 @@ public sealed record BinaryAnalysisResult(
     string? NestedInstallerType,
     IReadOnlyList<string>? NestedRelativePaths,
     AuthenticodeSignatureInfo? Authenticode,
-    byte[]? ExtractedIconPng);
+    byte[]? ExtractedIconPng,
+    string? SignatureSha256 = null,
+    string? SuggestedSilentSwitch = null,
+    IReadOnlyList<string>? Warnings = null);
 
 public interface IBinaryAnalyzer
 {
@@ -35,3 +44,26 @@ public interface IBinaryAnalyzer
         string originalFileName,
         CancellationToken cancellationToken = default);
 }
+
+public sealed record RepackageFileEntry(
+    string FilePath,
+    string RelativePath);
+
+public sealed record MsiRepackageRequest(
+    RepackageFileEntry PrimaryMsi,
+    IReadOnlyList<RepackageFileEntry> Transforms,
+    IReadOnlyList<RepackageFileEntry>? CompanionFiles = null,
+    string? OutputFileName = null);
+
+public sealed record MsiRepackageResult(
+    string ZipFilePath,
+    string ZipFileName,
+    string Sha256,
+    string Sha512,
+    long SizeBytes,
+    string NestedInstallerType,
+    string PrimaryMsiRelativePath,
+    IReadOnlyList<string> TransformRelativePaths,
+    IReadOnlyList<string> IncludedRelativePaths,
+    string RecommendedSilentSwitch,
+    string RecommendedSilentWithProgressSwitch);

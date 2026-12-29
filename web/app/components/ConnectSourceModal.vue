@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { apiClient, formatApiError } from "~/api/client";
+import { apiClient, copyToClipboard, formatApiError } from "~/api/client";
 import type { components } from "~/api/schema";
 
 type OnboardingResult = components["schemas"]["GpoOnboardingResult"];
@@ -60,16 +60,20 @@ async function loadSnippets() {
 }
 
 async function copyText(key: string, text: string) {
-  await navigator.clipboard.writeText(text);
-  copiedKey.value = key;
+  const ok = await copyToClipboard(text);
+  if (ok) {
+    copiedKey.value = key;
+    setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = null;
+    }, 1800);
+  }
   toast.add({
-    title: t("common.copiedToClipboard"),
-    icon: "i-lucide-check",
-    color: "success",
+    title: ok
+      ? t("common.copiedToClipboard")
+      : t("common.clipboardUnavailable"),
+    icon: ok ? "i-lucide-check" : "i-lucide-circle-alert",
+    color: ok ? "success" : "warning",
   });
-  setTimeout(() => {
-    if (copiedKey.value === key) copiedKey.value = null;
-  }, 1800);
 }
 
 function downloadFile(filename: string, content: string, mime: string) {

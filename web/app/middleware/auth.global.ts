@@ -10,7 +10,10 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return navigateTo("/login");
   }
 
-  if (to.path.startsWith("/publish") && !auth.isAuthenticated) {
+  if (
+    (to.path.startsWith("/publish") || to.path.startsWith("/approvals")) &&
+    !auth.isAuthenticated
+  ) {
     return navigateTo("/login");
   }
 
@@ -19,6 +22,24 @@ export default defineNuxtRouteMiddleware(async (to) => {
       return navigateTo("/login");
     }
     if (!auth.canManageRbac) {
+      return navigateTo("/");
+    }
+  }
+
+  if (to.path.startsWith("/settings/audit")) {
+    if (!auth.isAuthenticated) {
+      return navigateTo("/login");
+    }
+    if (!auth.canReadAudit) {
+      return navigateTo("/");
+    }
+  }
+
+  if (to.path.startsWith("/settings/notifications")) {
+    if (!auth.isAuthenticated) {
+      return navigateTo("/login");
+    }
+    if (!auth.canManageNotifications) {
       return navigateTo("/");
     }
   }

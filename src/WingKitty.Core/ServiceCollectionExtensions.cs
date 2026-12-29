@@ -7,15 +7,19 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Quartz;
+using WingKitty.Analyzers;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Features.Audit;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Features.Dashboard;
 using WingKitty.Core.Features.Feeds;
+using WingKitty.Core.Features.Notifications;
 using WingKitty.Core.Features.Packages;
 using WingKitty.Core.Features.Rbac;
 using WingKitty.Core.Features.Uploads;
 using WingKitty.Core.Features.WinGetSearch;
+using WingKitty.Core.Notifications;
 using WingKitty.Core.Options;
 using WingKitty.Core.Security;
 using WingKitty.Core.Storage;
@@ -95,7 +99,14 @@ public static class ServiceCollectionExtensions
                 dataProtection.UseEphemeralDataProtectionProvider();
             }
 
-            // Storage CAS, delivery & chunked uploads
+            // Storage CAS, delivery, analyzers & chunked uploads
+            services.AddSingleton(sp =>
+            {
+                var secOpts = sp.GetRequiredService<IOptions<WingKittyOptions>>().Value.Security;
+                return new BinaryAnalyzerRegistry(new AuthenticodeTrustOptions(
+                    secOpts.TrustedAuthenticodeRootPaths,
+                    secOpts.CheckAuthenticodeRevocation));
+            });
             services.AddSingleton<LocalFsBlobStore>();
             services.AddSingleton<S3BlobStore>();
             services.AddSingleton<IBlobStore>(sp =>
@@ -106,11 +117,13 @@ public static class ServiceCollectionExtensions
                     : sp.GetRequiredService<LocalFsBlobStore>();
             });
             services.AddScoped<BlobRegistryService>();
+            services.AddScoped<BlobAnalysisService>();
+            services.AddScoped<MsiRepackageService>();
             services.AddScoped<IDownloadUrlGenerator, DownloadUrlGenerator>();
             services.AddScoped<DownloadStatsService>();
             services.AddScoped<UploadService>();
 
-            // Auth, RBAC, Feeds, Packages, Dashboard & WinGet Search
+            // Auth, RBAC, Feeds, Packages, Governance, Audit, Notifications & WinGet Search
             services.AddScoped<IRbacService, RbacService>();
             services.AddScoped<RoleService>();
             services.AddScoped<GroupService>();
@@ -118,18 +131,41 @@ public static class ServiceCollectionExtensions
             services.AddScoped<RoleBindingService>();
             services.AddScoped<AuthService>();
             services.AddScoped<FeedService>();
+            services.AddScoped<VirtualFeedService>();
             services.AddScoped<FeedTokenService>();
             services.AddSingleton<GpoOnboardingService>();
             services.AddScoped<PackageQueryService>();
             services.AddScoped<PackagePublishService>();
             services.AddScoped<PackageLifecycleService>();
+            services.AddScoped<PackagePromotionService>();
+            services.AddScoped<ApprovalsQueryService>();
             services.AddScoped<DashboardService>();
+            services.AddScoped<AuditService>();
             services.AddScoped<WinGetInformationService>();
             services.AddScoped<WinGetManifestSearchService>();
             services.AddScoped<WinGetPackageManifestService>();
 
+            services.AddHttpClient(NotificationChannelHelpers.HttpClientName, (sp, client) =>
+            {
+                var timeoutSec = sp.GetRequiredService<IOptions<WingKittyOptions>>().Value.Notifications
+                    .HttpTimeoutSeconds;
+                client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSec, 2, 60));
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("WingKitty-Notifier/1.0");
+            }).ConfigurePrimaryHttpMessageHandler(sp =>
+                NotificationChannelHelpers.CreateSsrfProtectedHttpHandler(
+                    sp.GetRequiredService<IOptions<WingKittyOptions>>()));
+            services.AddScoped<INotificationChannel, GenericWebhookChannel>();
+            services.AddScoped<INotificationChannel, DiscordNotificationChannel>();
+            services.AddScoped<INotificationChannel, SlackCompatibleChannel>();
+            services.AddScoped<INotificationChannel, SmtpNotificationChannel>();
+            services.AddScoped<NotificationDispatcher>();
+            services.AddScoped<NotificationRuleService>();
+            services.AddSingleton<NotificationDispatchChannel>();
+
             if (enableBackgroundJobs)
             {
+                services.AddHostedService<NotificationBackgroundWorker>();
+
                 services.AddQuartz(q =>
                 {
                     q.AddJob<ExpiredUploadCleanupJob>(opts => opts.WithIdentity(ExpiredUploadCleanupJob.Key));
@@ -137,6 +173,12 @@ public static class ServiceCollectionExtensions
                         .ForJob(ExpiredUploadCleanupJob.Key)
                         .WithIdentity("ExpiredUploadCleanup-trigger", "Storage")
                         .WithSimpleSchedule(s => s.WithIntervalInMinutes(30).RepeatForever()));
+
+                    q.AddJob<AuditCheckpointJob>(opts => opts.WithIdentity(AuditCheckpointJob.Key));
+                    q.AddTrigger(opts => opts
+                        .ForJob(AuditCheckpointJob.Key)
+                        .WithIdentity("AuditCheckpoint-trigger", "Security")
+                        .WithSimpleSchedule(s => s.WithIntervalInHours(6).RepeatForever()));
                 });
 
                 services.AddQuartzHostedService(opts => opts.WaitForJobsToComplete = true);

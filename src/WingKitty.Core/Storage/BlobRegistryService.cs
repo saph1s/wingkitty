@@ -81,4 +81,128 @@ public sealed class BlobRegistryService(AppDbContext db, TimeProvider timeProvid
             .Where(b => b.Sha256 == normalized && b.RefCount > 0)
             .ExecuteUpdateAsync(s => s.SetProperty(b => b.RefCount, b => b.RefCount - 1), cancellationToken);
     }
+
+    public async Task IncrementRefCountsAsync(
+        IEnumerable<string> hashes,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var group in hashes
+                     .Where(h => !string.IsNullOrWhiteSpace(h))
+                     .Select(BlobStorageKey.NormalizeSha256)
+                     .GroupBy(h => h, StringComparer.Ordinal))
+        {
+            var sha = group.Key;
+            var delta = group.Count();
+            await db.Blobs
+                .Where(b => b.Sha256 == sha)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.RefCount, b => b.RefCount + delta), cancellationToken);
+        }
+    }
+
+    public async Task DecrementRefCountsAsync(
+        IEnumerable<string> hashes,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var group in hashes
+                     .Where(h => !string.IsNullOrWhiteSpace(h))
+                     .Select(BlobStorageKey.NormalizeSha256)
+                     .GroupBy(h => h, StringComparer.Ordinal))
+        {
+            var sha = group.Key;
+            var delta = group.Count();
+            await db.Blobs
+                .Where(b => b.Sha256 == sha && b.RefCount > 0)
+                .ExecuteUpdateAsync(
+                    s => s.SetProperty(b => b.RefCount, b => b.RefCount > delta ? b.RefCount - delta : 0),
+                    cancellationToken);
+        }
+    }
+
+    public Task AssociateWithFeedAsync(
+        Guid feedId,
+        string sha256,
+        CancellationToken cancellationToken = default) =>
+        AssociateWithFeedAsync(feedId, [sha256], cancellationToken);
+
+    public async Task AssociateWithFeedAsync(
+        Guid feedId,
+        IEnumerable<string> hashes,
+        CancellationToken cancellationToken = default)
+    {
+        var distinct = hashes
+            .Where(h => !string.IsNullOrWhiteSpace(h))
+            .Select(BlobStorageKey.NormalizeSha256)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (distinct.Length == 0)
+            return;
+
+        var now = timeProvider.GetUtcNow();
+        if (db.Database.IsRelational())
+        {
+            foreach (var sha in distinct)
+            {
+                await db.Database.ExecuteSqlAsync(
+                    $"""
+                     INSERT INTO feed_blobs ("FeedId", "BlobSha256", "CreatedAt")
+                     VALUES ({feedId}, {sha}, {now})
+                     ON CONFLICT ("FeedId", "BlobSha256") DO NOTHING
+                     """,
+                    cancellationToken);
+            }
+
+            return;
+        }
+
+        var existing = await db.FeedBlobs
+            .AsNoTracking()
+            .Where(fb => fb.FeedId == feedId && distinct.Contains(fb.BlobSha256))
+            .Select(fb => fb.BlobSha256)
+            .ToHashSetAsync(StringComparer.Ordinal, cancellationToken);
+
+        foreach (var sha in distinct.Where(s => !existing.Contains(s)))
+        {
+            db.FeedBlobs.Add(new FeedBlob
+            {
+                FeedId = feedId,
+                BlobSha256 = sha,
+                CreatedAt = now,
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<bool> IsBlobAssociatedWithFeedAsync(
+        Guid feedId,
+        string sha256,
+        CancellationToken cancellationToken = default)
+    {
+        var normalized = BlobStorageKey.NormalizeSha256(sha256);
+        return await db.FeedBlobs
+            .AsNoTracking()
+            .AnyAsync(fb => fb.FeedId == feedId && fb.BlobSha256 == normalized, cancellationToken);
+    }
+
+    public async Task<HashSet<string>> GetFeedAssociatedBlobsAsync(
+        Guid feedId,
+        IEnumerable<string> hashes,
+        CancellationToken cancellationToken = default)
+    {
+        var distinct = hashes
+            .Where(h => !string.IsNullOrWhiteSpace(h))
+            .Select(BlobStorageKey.NormalizeSha256)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (distinct.Length == 0)
+            return new HashSet<string>(StringComparer.Ordinal);
+
+        return await db.FeedBlobs
+            .AsNoTracking()
+            .Where(fb => fb.FeedId == feedId && distinct.Contains(fb.BlobSha256))
+            .Select(fb => fb.BlobSha256)
+            .ToHashSetAsync(StringComparer.Ordinal, cancellationToken);
+    }
 }

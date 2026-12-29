@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { apiClient, formatApiError, formatBytes } from "~/api/client";
+import {
+  apiClient,
+  copyToClipboard,
+  formatApiError,
+  formatBytes,
+} from "~/api/client";
 import type { components } from "~/api/schema";
 
 export type CompletedUpload = components["schemas"]["CompleteUploadResult"];
 
 const props = defineProps<{
   feedId: string;
+  title?: string;
+  hint?: string;
+  accept?: string;
+  buttonLabel?: string;
 }>();
 
 const emit = defineEmits<{
@@ -79,6 +88,11 @@ async function startUpload(file: File) {
     return;
   }
 
+  if (file.size <= 0) {
+    errorMsg.value = t("publish.emptyFileError");
+    return;
+  }
+
   uploading.value = true;
   aborted.value = false;
   errorMsg.value = null;
@@ -86,6 +100,7 @@ async function startUpload(file: File) {
   uploadedBytes.value = 0;
   totalBytes.value = file.size;
 
+  let sessionIdToCleanup: string | null = null;
   try {
     const { data: init, error: initErr } = await apiClient.POST(
       "/api/v1/uploads/init",
@@ -105,6 +120,7 @@ async function startUpload(file: File) {
     }
 
     activeUploadId.value = init.uploadId;
+    sessionIdToCleanup = init.uploadId;
     abortController = new AbortController();
     const maxChunk = Math.max(
       1024 * 1024,
@@ -151,6 +167,7 @@ async function startUpload(file: File) {
       return;
     }
 
+    sessionIdToCleanup = null;
     completed.value = done;
     emit("completed", done);
   } catch (err) {
@@ -159,6 +176,13 @@ async function startUpload(file: File) {
         err instanceof Error ? err.message : t("publish.publishFailed");
     }
   } finally {
+    if (sessionIdToCleanup && !aborted.value) {
+      void apiClient
+        .DELETE("/api/v1/uploads/{uploadId}", {
+          params: { path: { uploadId: sessionIdToCleanup } },
+        })
+        .catch(() => {});
+    }
     uploading.value = false;
     activeUploadId.value = null;
     abortController = null;
@@ -226,11 +250,13 @@ async function cancelUpload() {
 }
 
 async function copyHash(value: string) {
-  await navigator.clipboard.writeText(value);
+  const ok = await copyToClipboard(value);
   toast.add({
-    title: t("common.copiedToClipboard"),
-    icon: "i-lucide-check",
-    color: "success",
+    title: ok
+      ? t("common.copiedToClipboard")
+      : t("common.clipboardUnavailable"),
+    icon: ok ? "i-lucide-check" : "i-lucide-circle-alert",
+    color: ok ? "success" : "warning",
   });
 }
 </script>
@@ -240,6 +266,7 @@ async function copyHash(value: string) {
     <input
       ref="fileInput"
       type="file"
+      :accept="props.accept"
       class="sr-only"
       :disabled="isDisabled"
       @change="onFileSelected"
@@ -272,10 +299,10 @@ async function copyHash(value: string) {
           </span>
           <div>
             <div class="text-sm font-medium text-highlighted">
-              {{ t("publish.dropTitle") }}
+              {{ props.title || t("publish.dropTitle") }}
             </div>
             <div class="mt-0.5 text-xs text-muted">
-              {{ t("publish.dropHint") }}
+              {{ props.hint || t("publish.dropHint") }}
             </div>
           </div>
         </div>
@@ -289,7 +316,7 @@ async function copyHash(value: string) {
           :disabled="isDisabled"
           @click.stop="openPicker"
         >
-          {{ t("common.upload") }}
+          {{ props.buttonLabel || t("common.upload") }}
         </UButton>
       </div>
     </div>

@@ -18,7 +18,9 @@ using Scalar.AspNetCore;
 using WingKitty.Api.Endpoints;
 using WingKitty.Api.Endpoints.Downloads;
 using WingKitty.Api.Endpoints.Management;
+using WingKitty.Api.Endpoints.Management.Audit;
 using WingKitty.Api.Endpoints.Management.Feeds;
+using WingKitty.Api.Endpoints.Management.Notifications;
 using WingKitty.Api.Endpoints.Management.Packages;
 using WingKitty.Api.Endpoints.Management.Rbac;
 using WingKitty.Api.Endpoints.System;
@@ -39,9 +41,18 @@ var secretsDir = builder.Configuration["WingKitty:Security:SecretsDir"];
 if (!string.IsNullOrWhiteSpace(secretsDir) && Directory.Exists(secretsDir))
     builder.Configuration.AddKeyPerFile(secretsDir, optional: true, reloadOnChange: true);
 
+var isTesting = builder.Environment.IsEnvironment("Testing");
+var useNLog = !isTesting && !string.Equals(
+    builder.Configuration["WingKitty:Logging:DisableNLog"],
+    "true",
+    StringComparison.OrdinalIgnoreCase);
+
 // Configure NLog 6 from appsettings.json (structured JSON in production, concise console in dev)
-builder.Logging.ClearProviders();
-builder.Host.UseNLog();
+if (useNLog)
+{
+    builder.Logging.ClearProviders();
+    builder.Host.UseNLog();
+}
 
 var options = builder.Configuration.GetSection(WingKittyOptions.SectionName).Get<WingKittyOptions>() ?? new();
 var sentryDsn = options.Observability.Sentry.Dsn;
@@ -60,12 +71,15 @@ if (sentryEnabled)
     });
 }
 
-var isTesting = builder.Environment.IsEnvironment("Testing");
+var enableBackgroundJobs = !isTesting && !string.Equals(
+    builder.Configuration["WingKitty:BackgroundJobs:Enabled"],
+    "false",
+    StringComparison.OrdinalIgnoreCase);
 
 builder.Services.AddWingKittyCore(
     builder.Configuration,
     persistDataProtectionKeys: !isTesting,
-    enableBackgroundJobs: !isTesting);
+    enableBackgroundJobs);
 
 // Management API JSON (camelCase + string enums); WinGet REST endpoints use isolated WinGetJsonContext.
 builder.Services.ConfigureHttpJsonOptions(json =>
@@ -242,11 +256,16 @@ builder.Services.AddSingleton<IEndpointModule, GroupsEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, UsersEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, RoleBindingsEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, FeedsEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, VirtualFeedsEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, FeedTokensEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, FeedOnboardingEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, PackageCatalogEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, PackageLifecycleEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, ApprovalsEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, CiPushEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, DashboardEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, AuditEndpoints>();
+builder.Services.AddSingleton<IEndpointModule, NotificationsEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, UploadsEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, DownloadEndpoints>();
 builder.Services.AddSingleton<IEndpointModule, WinGetEndpoints>();
@@ -285,8 +304,25 @@ try
     }
 
     app.UseForwardedHeaders();
-    app.UseRateLimiter();
     app.UseExceptionHandler();
+
+    // Serve embedded Nuxt 4 SPA static files BEFORE UseRouting() so MapFallback("{*path}")
+    // never pre-matches real files (/_nuxt/*, /favicon.ico) and causes StaticFileMiddleware to skip them.
+    app.UseDefaultFiles();
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        OnPrepareResponse = ctx =>
+        {
+            var reqPath = ctx.Context.Request.Path.Value ?? string.Empty;
+            if (reqPath.StartsWith("/_nuxt/", StringComparison.Ordinal))
+                ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            else if (ctx.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+        },
+    });
+
+    app.UseRouting();
+    app.UseRateLimiter();
     app.UseMiddleware<WinGetAuthMiddleware>();
     app.UseAuthentication();
     app.UseAuthorization();
@@ -303,12 +339,11 @@ try
 
     app.MapPrometheusScrapingEndpoint("/metrics");
 
-    if (app.Environment.IsDevelopment() ||
-        app.Environment.IsEnvironment("Testing") ||
-        runtimeOptions.Observability.EnableOpenApi)
-    {
+    var enableOpenApi = app.Environment.IsDevelopment() ||
+                        app.Environment.IsEnvironment("Testing") ||
+                        runtimeOptions.Observability.EnableOpenApi;
+    if (enableOpenApi)
         app.MapOpenApi("/openapi/{documentName}.json");
-    }
 
     if (app.Environment.IsDevelopment())
         app.MapScalarApiReference("/scalar");
@@ -316,25 +351,17 @@ try
     foreach (var module in app.Services.GetServices<IEndpointModule>())
         module.MapEndpoints(app);
 
-    // Serve embedded Nuxt 4 SPA from wwwroot without intercepting API, WinGet, or ops paths
-    app.UseDefaultFiles();
-    app.UseStaticFiles(new StaticFileOptions
-    {
-        OnPrepareResponse = ctx =>
-        {
-            var reqPath = ctx.Context.Request.Path.Value ?? string.Empty;
-            if (reqPath.StartsWith("/_nuxt/", StringComparison.Ordinal))
-                ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
-            else if (ctx.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
-                ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
-        },
-    });
-    app.MapFallback(async context =>
+    // Use explicit "{*path}" instead of the default "{*path:nonfile}" constraint so deep links
+    // containing dots (e.g. /feeds/{slug}/packages/Contoso.Agent) resolve to the SPA on hard refresh.
+    app.MapFallback("{*path}", async context =>
     {
         var path = context.Request.Path.Value ?? string.Empty;
-        if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
+        if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
+            path.StartsWith("/_nuxt/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/s/", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/dl/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/.well-known/", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/openapi/", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/healthz", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/readyz", StringComparison.OrdinalIgnoreCase) ||
@@ -344,7 +371,8 @@ try
             return;
         }
 
-        var indexPath = Path.Combine(app.Environment.WebRootPath ?? string.Empty, "index.html");
+        var webRoot = app.Environment.WebRootPath;
+        var indexPath = string.IsNullOrEmpty(webRoot) ? string.Empty : Path.Combine(webRoot, "index.html");
         if (!File.Exists(indexPath))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -361,7 +389,8 @@ try
 }
 finally
 {
-    LogManager.Shutdown();
+    if (useNLog)
+        LogManager.Shutdown();
 }
 
 static IReadOnlyCollection<string> ExtractGroupClaims(ClaimsPrincipal principal, string claimType)
@@ -369,7 +398,7 @@ static IReadOnlyCollection<string> ExtractGroupClaims(ClaimsPrincipal principal,
     var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     foreach (var claim in principal.FindAll(claimType))
     {
-        var raw = claim.Value?.Trim();
+        var raw = claim.Value.Trim();
         if (string.IsNullOrEmpty(raw))
             continue;
 

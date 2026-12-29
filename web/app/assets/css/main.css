@@ -158,6 +158,32 @@
   --vis-tooltip-shadow-color: rgba(17, 24, 39, 0.08);
   --vis-crosshair-line-stroke-color: rgba(17, 24, 39, 0.22);
   --vis-crosshair-circle-stroke-color: var(--ui-bg-elevated);
+
+  /* Unovis Graph tokens (Light mode) */
+  --vis-graph-node-fill-color: var(--ui-bg-elevated);
+  --vis-graph-node-stroke-color: rgba(17, 24, 39, 0.24);
+  --vis-graph-node-selection-color: var(--ui-primary);
+  --vis-graph-node-label-background: var(--ui-bg-elevated);
+  --vis-graph-node-label-text-color: var(--ui-text-highlighted);
+  --vis-graph-node-sublabel-text-color: var(--ui-text-muted);
+  --vis-graph-node-label-font-family: var(--font-sans);
+  --vis-graph-node-label-font-size: 12px;
+  --vis-graph-node-sublabel-font-size: 11px;
+  --vis-graph-link-stroke-color: rgba(17, 24, 39, 0.32);
+  --vis-graph-link-stroke-opacity: 1;
+  --vis-graph-link-label-background: var(--ui-bg-elevated);
+  --vis-graph-link-label-text-color: var(--ui-text-highlighted);
+  --vis-graph-link-label-stroke-color: rgba(17, 24, 39, 0.22);
+  --vis-graph-link-label-font-size: 11px;
+  --vis-dark-graph-node-fill-color: var(--ui-bg-elevated);
+  --vis-dark-graph-node-stroke-color: rgba(17, 24, 39, 0.24);
+  --vis-dark-graph-node-label-background: var(--ui-bg-elevated);
+  --vis-dark-graph-node-label-text-color: var(--ui-text-highlighted);
+  --vis-dark-graph-node-sublabel-text-color: var(--ui-text-muted);
+  --vis-dark-graph-link-stroke-color: rgba(17, 24, 39, 0.32);
+  --vis-dark-graph-link-label-background: var(--ui-bg-elevated);
+  --vis-dark-graph-link-label-text-color: var(--ui-text-highlighted);
+  --vis-dark-graph-link-label-stroke-color: rgba(17, 24, 39, 0.22);
 }
 
 .dark [data-wk-chart] {
@@ -175,4 +201,30 @@
   --vis-tooltip-shadow-color: rgba(0, 0, 0, 0.35);
   --vis-crosshair-line-stroke-color: rgba(238, 240, 245, 0.22);
   --vis-crosshair-circle-stroke-color: #191c22;
+
+  /* Unovis Graph tokens (Dark mode) */
+  --vis-graph-node-fill-color: #191c22;
+  --vis-graph-node-stroke-color: rgba(238, 240, 245, 0.26);
+  --vis-graph-node-selection-color: var(--ui-primary);
+  --vis-graph-node-label-background: #22262f;
+  --vis-graph-node-label-text-color: #eef0f5;
+  --vis-graph-node-sublabel-text-color: #8b92a5;
+  --vis-graph-link-stroke-color: rgba(238, 240, 245, 0.34);
+  --vis-graph-link-stroke-opacity: 1;
+  --vis-graph-link-label-background: #22262f;
+  --vis-graph-link-label-text-color: #eef0f5;
+  --vis-graph-link-label-stroke-color: rgba(238, 240, 245, 0.22);
+  --vis-dark-graph-node-fill-color: #191c22;
+  --vis-dark-graph-node-stroke-color: rgba(238, 240, 245, 0.26);
+  --vis-dark-graph-node-label-background: #22262f;
+  --vis-dark-graph-node-label-text-color: #eef0f5;
+  --vis-dark-graph-node-sublabel-text-color: #8b92a5;
+  --vis-dark-graph-link-stroke-color: rgba(238, 240, 245, 0.34);
+  --vis-dark-graph-link-label-background: #22262f;
+  --vis-dark-graph-link-label-text-color: #eef0f5;
+  --vis-dark-graph-link-label-stroke-color: rgba(238, 240, 245, 0.22);
+}
+
+[data-wk-topology-graph] g {
+  cursor: pointer;
 }

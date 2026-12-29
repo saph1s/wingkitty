@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -6,8 +7,20 @@ using WingKitty.Core.Data.Entities;
 
 namespace WingKitty.Core.Features.Feeds;
 
+public sealed record FeedTokenValidationResult(
+    bool IsValid,
+    string? Prefix = null,
+    Guid? TokenId = null);
+
 public sealed class FeedTokenService(AppDbContext db, TimeProvider timeProvider)
 {
+    public static readonly FrozenSet<string> AllowedScopes = new[]
+    {
+        "feed:read",
+        "feed:push",
+        "feed:promote",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
     public static string GenerateRawToken()
     {
         // 256 bits of CSPRNG entropy encoded as URL-safe Base64 with a recognizable prefix.
@@ -136,8 +149,18 @@ public sealed class FeedTokenService(AppDbContext db, TimeProvider timeProvider)
         string requiredScope = "feed:read",
         CancellationToken cancellationToken = default)
     {
+        var result = await ValidateTokenWithDetailsAsync(feedId, rawToken, [requiredScope], cancellationToken);
+        return result.IsValid;
+    }
+
+    public async Task<FeedTokenValidationResult> ValidateTokenWithDetailsAsync(
+        Guid feedId,
+        string rawToken,
+        IReadOnlyList<string> acceptedScopes,
+        CancellationToken cancellationToken = default)
+    {
         if (string.IsNullOrWhiteSpace(rawToken))
-            return false;
+            return new FeedTokenValidationResult(false);
 
         var hash = HashToken(rawToken);
         var now = timeProvider.GetUtcNow();
@@ -149,16 +172,19 @@ public sealed class FeedTokenService(AppDbContext db, TimeProvider timeProvider)
                 cancellationToken);
 
         if (token is null)
-            return false;
+            return new FeedTokenValidationResult(false);
 
         if (token.ExpiresAt.HasValue && token.ExpiresAt.Value <= now)
-            return false;
+            return new FeedTokenValidationResult(false);
 
         if (token.GraceUntil.HasValue && token.GraceUntil.Value <= now)
-            return false;
+            return new FeedTokenValidationResult(false);
 
-        if (token.Scopes.Length == 0 || !token.Scopes.Contains(requiredScope, StringComparer.OrdinalIgnoreCase))
-            return false;
+        if (token.Scopes.Length == 0 ||
+            !acceptedScopes.Any(req => token.Scopes.Contains(req, StringComparer.OrdinalIgnoreCase)))
+        {
+            return new FeedTokenValidationResult(false);
+        }
 
         // Throttle LastUsedAt writes atomically to avoid write amplification on hot WinGet endpoints.
         var cutoff = now - TimeSpan.FromMinutes(5);
@@ -169,7 +195,7 @@ public sealed class FeedTokenService(AppDbContext db, TimeProvider timeProvider)
                 .ExecuteUpdateAsync(s => s.SetProperty(t => t.LastUsedAt, now), cancellationToken);
         }
 
-        return true;
+        return new FeedTokenValidationResult(true, token.Prefix, token.Id);
     }
 
     private static FeedTokenDto ToDto(FeedToken token, DateTimeOffset now)
@@ -201,6 +227,13 @@ public sealed class FeedTokenService(AppDbContext db, TimeProvider timeProvider)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        return cleaned.Length > 0 ? cleaned : ["feed:read"];
+        if (cleaned.Length == 0)
+            return ["feed:read"];
+
+        var unknown = cleaned.Where(s => !AllowedScopes.Contains(s)).ToArray();
+        if (unknown.Length > 0)
+            throw new ArgumentException($"Unknown feed token scope(s): {string.Join(", ", unknown)}.");
+
+        return cleaned;
     }
 }

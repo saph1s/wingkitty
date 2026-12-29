@@ -1,0 +1,81 @@
+# Reusable GitHub Actions workflow example for publishing & promoting WinGet packages to WingKitty
+name: Publish to WingKitty
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version to publish (e.g. 1.2.3)
+        required: true
+      feed:
+        description: Target WingKitty feed slug
+        required: true
+        default: corp-dev
+      promote_to:
+        description: Optional target feed to promote to (e.g. corp-staging)
+        required: false
+        default: ""
+  release:
+    types: [ published ]
+
+jobs:
+  publish-winget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install msitools for Linux MSI metadata inspection
+        run: sudo apt-get update && sudo apt-get install -y msitools
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Build WingKitty CLI (or download prebuilt wingkitty binary)
+        run: |
+          dotnet publish src/WingKitty.Cli/WingKitty.Cli.csproj -c Release -o ./tools/wingkitty
+
+      - name: Resolve package version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          RAW="${INPUT_VERSION:-$REF_NAME}"
+          echo "value=${RAW#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Analyze & Verify Authenticode before push
+        run: |
+          ./tools/wingkitty/wingkitty analyze ./dist/ContosoApp-x64.msi --json --require-signed
+
+      - name: Push installer to WingKitty feed
+        env:
+          WINGKITTY_SERVER: ${{ vars.WINGKITTY_SERVER }}
+          WINGKITTY_TOKEN: ${{ secrets.WINGKITTY_DEV_PUSH_TOKEN }}
+          TARGET_FEED: ${{ inputs.feed || 'corp-dev' }}
+          PACKAGE_VERSION: ${{ steps.ver.outputs.value }}
+        run: |
+          ./tools/wingkitty/wingkitty push ./dist/ContosoApp-x64.msi \
+            --feed "$TARGET_FEED" \
+            --id "Contoso.App" \
+            --version "$PACKAGE_VERSION"
+
+      - name: Optional Promotion (dev -> staging)
+        if: ${{ inputs.promote_to != '' }}
+        env:
+          WINGKITTY_SERVER: ${{ vars.WINGKITTY_SERVER }}
+          WINGKITTY_TOKEN: ${{ secrets.WINGKITTY_STAGING_PROMOTE_TOKEN }}
+          WINGKITTY_SOURCE_TOKEN: ${{ secrets.WINGKITTY_DEV_READ_TOKEN }}
+          SOURCE_FEED: ${{ inputs.feed || 'corp-dev' }}
+          PROMOTE_TO_FEED: ${{ inputs.promote_to }}
+          PACKAGE_VERSION: ${{ steps.ver.outputs.value }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ./tools/wingkitty/wingkitty promote \
+            --from "$SOURCE_FEED" \
+            --to "$PROMOTE_TO_FEED" \
+            --id "Contoso.App" \
+            --version "$PACKAGE_VERSION" \
+            --comment "Automated promotion from GitHub Actions run $RUN_ID"

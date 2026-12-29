@@ -4,6 +4,7 @@ import type { components } from "~/api/schema";
 import type { CompletedUpload } from "~/components/ChunkedUploader.vue";
 
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
+type BlobAnalysis = components["schemas"]["BlobAnalysisResponse"];
 
 const route = useRoute();
 const router = useRouter();
@@ -42,11 +43,26 @@ const modeTabs = computed(() => [
     icon: "i-lucide-file-pen-line",
   },
   {
+    label: t("publish.modeMsiBundle"),
+    value: "msiBundle",
+    icon: "i-lucide-package-plus",
+  },
+  {
     label: t("publish.modeYaml"),
     value: "yaml",
     icon: "i-lucide-file-code-2",
   },
 ]);
+
+const analyzing = ref(false);
+const analysis = ref<BlobAnalysis | null>(null);
+const analyzeError = ref<string | null>(null);
+
+const bundleMsi = ref<CompletedUpload | null>(null);
+const bundleTransforms = ref<CompletedUpload[]>([]);
+const bundleCompanions = ref<CompletedUpload[]>([]);
+const repackaging = ref(false);
+const repackageError = ref<string | null>(null);
 
 const archOptions = ["x64", "arm64", "x86", "neutral"];
 const installerTypeOptions = [
@@ -81,6 +97,9 @@ const manual = reactive({
   installerSha256: "",
   productCode: "",
   upgradeCode: "",
+  packageFamilyName: "",
+  nestedInstallerType: "",
+  nestedRelativePath: "",
   silentSwitch: "",
   publishImmediately: true,
 });
@@ -116,7 +135,7 @@ onMounted(async () => {
   }
 });
 
-function onBlobUploaded(result: CompletedUpload) {
+async function onBlobUploaded(result: CompletedUpload) {
   manual.blobSha256 = result.sha256;
   yamlBoundBlobSha256.value = result.sha256;
 
@@ -124,10 +143,154 @@ function onBlobUploaded(result: CompletedUpload) {
   if (lower.endsWith(".msi")) manual.installerType = "msi";
   else if (lower.endsWith(".msix") || lower.endsWith(".msixbundle"))
     manual.installerType = "msix";
+  else if (lower.endsWith(".appx") || lower.endsWith(".appxbundle"))
+    manual.installerType = "appx";
   else if (lower.endsWith(".zip")) manual.installerType = "zip";
   else if (lower.endsWith(".otf") || lower.endsWith(".ttf"))
     manual.installerType = "font";
   else if (lower.endsWith(".exe")) manual.installerType = "exe";
+
+  if (!selectedFeed.value) return;
+  analyzing.value = true;
+  analysis.value = null;
+  analyzeError.value = null;
+  try {
+    const { data, error } = await apiClient.POST(
+      "/api/v1/uploads/blobs/{sha256}/analyze",
+      {
+        params: {
+          path: { sha256: result.sha256 },
+          query: { feedId: selectedFeed.value.id },
+        },
+      },
+    );
+    if (error || !data) {
+      analyzeError.value = formatApiError(error);
+      return;
+    }
+    applyAnalysis(data);
+  } finally {
+    analyzing.value = false;
+  }
+}
+
+function onYamlBlobUploaded(result: CompletedUpload) {
+  yamlBoundBlobSha256.value = result.sha256;
+}
+
+function applyAnalysis(data: BlobAnalysis) {
+  analysis.value = data;
+  if (data.detectedInstallerType)
+    manual.installerType = data.detectedInstallerType;
+  if (data.detectedArchitecture)
+    manual.architecture = data.detectedArchitecture;
+  if (data.suggestedPackageIdentifier && !manual.packageIdentifier) {
+    manual.packageIdentifier = data.suggestedPackageIdentifier;
+  }
+  if (data.productName && !manual.packageName) {
+    manual.packageName = data.productName;
+  }
+  if (data.publisher && !manual.publisher) manual.publisher = data.publisher;
+  if (data.productVersion && !manual.packageVersion) {
+    manual.packageVersion = data.productVersion;
+  }
+  if (data.productCode) manual.productCode = data.productCode;
+  if (data.upgradeCode) manual.upgradeCode = data.upgradeCode;
+  if (data.packageFamilyName) manual.packageFamilyName = data.packageFamilyName;
+  if (data.nestedInstallerType) {
+    manual.nestedInstallerType = data.nestedInstallerType;
+  }
+  if (data.nestedRelativePaths?.[0]) {
+    manual.nestedRelativePath = data.nestedRelativePaths[0];
+  }
+  if (data.suggestedSilentSwitch && !manual.silentSwitch) {
+    manual.silentSwitch = data.suggestedSilentSwitch;
+  }
+}
+
+function onBundleMsiUploaded(result: CompletedUpload) {
+  bundleMsi.value = result;
+}
+
+function onBundleTransformUploaded(result: CompletedUpload) {
+  if (!bundleTransforms.value.some((t) => t.sha256 === result.sha256)) {
+    bundleTransforms.value.push(result);
+  }
+}
+
+function onBundleCompanionUploaded(result: CompletedUpload) {
+  if (!bundleCompanions.value.some((c) => c.sha256 === result.sha256)) {
+    bundleCompanions.value.push(result);
+  }
+}
+
+async function runMsiRepackage() {
+  if (!selectedFeed.value || !bundleMsi.value) return;
+  repackaging.value = true;
+  repackageError.value = null;
+  try {
+    const { data, error } = await apiClient.POST(
+      "/api/v1/uploads/repackage-msi",
+      {
+        body: {
+          feedId: selectedFeed.value.id,
+          primaryMsiBlobSha256: bundleMsi.value.sha256,
+          primaryMsiFileName: bundleMsi.value.fileName,
+          transforms: bundleTransforms.value.map((mst) => ({
+            blobSha256: mst.sha256,
+            relativePath: mst.fileName,
+          })),
+          companionFiles: bundleCompanions.value.map((comp) => ({
+            blobSha256: comp.sha256,
+            relativePath: comp.fileName,
+          })),
+        },
+      },
+    );
+
+    if (error || !data) {
+      repackageError.value = formatApiError(error);
+      return;
+    }
+
+    if (data.primaryMsiAnalysis) {
+      const hasBundledFiles =
+        bundleTransforms.value.length > 0 || bundleCompanions.value.length > 0;
+      const adjustedAnalysis: BlobAnalysis = hasBundledFiles
+        ? {
+            ...data.primaryMsiAnalysis,
+            authenticode: data.primaryMsiAnalysis.authenticode
+              ? {
+                  ...data.primaryMsiAnalysis.authenticode,
+                  isCryptographicallyValid: false,
+                  isChainTrusted: false,
+                }
+              : data.primaryMsiAnalysis.authenticode,
+            warnings: Array.from(
+              new Set([
+                ...(data.primaryMsiAnalysis.warnings ?? []),
+                "archive_contains_unverified_companions",
+              ]),
+            ),
+          }
+        : data.primaryMsiAnalysis;
+      applyAnalysis(adjustedAnalysis);
+    }
+    manual.blobSha256 = data.blobSha256;
+    manual.installerType = "zip";
+    manual.nestedInstallerType = data.nestedInstallerType;
+    manual.nestedRelativePath = data.primaryMsiRelativePath;
+    manual.silentSwitch = data.recommendedSilentSwitch;
+    mode.value = "manual";
+
+    toast.add({
+      title: t("publish.repackagedToast", { file: data.zipFileName }),
+      icon: "i-lucide-package-check",
+      color: "success",
+    });
+  } finally {
+    repackaging.value = false;
+  }
 }
 
 function addYamlEntry() {
@@ -197,6 +360,11 @@ async function submitManual() {
                 : manual.installerSha256.trim() || null,
               productCode: manual.productCode.trim() || null,
               upgradeCode: manual.upgradeCode.trim() || null,
+              packageFamilyName: manual.packageFamilyName.trim() || null,
+              nestedInstallerType: manual.nestedInstallerType.trim() || null,
+              nestedInstallerFiles: manual.nestedRelativePath.trim()
+                ? [{ relativeFilePath: manual.nestedRelativePath.trim() }]
+                : null,
               switches: manual.silentSwitch.trim()
                 ? { silent: manual.silentSwitch.trim() }
                 : null,
@@ -290,6 +458,43 @@ async function submitYaml() {
             </UButton>
           </template>
         </UDashboardNavbar>
+
+        <UDashboardToolbar>
+          <template #left>
+            <UTabs
+              v-model="mode"
+              :items="modeTabs"
+              :content="false"
+              variant="link"
+              color="primary"
+              :ui="{
+                root: 'h-full',
+                list: 'h-full items-stretch border-b-0 mb-0 gap-1 p-0',
+                trigger: 'h-full py-0 px-3 rounded-none',
+                indicator: 'bottom-0 h-0.5 rounded-none',
+              }"
+            />
+          </template>
+
+          <template #right>
+            <div class="hidden items-center gap-2 sm:flex">
+              <span class="text-xs text-muted">
+                {{ t("publish.selectFeed") }}
+              </span>
+              <USkeleton v-if="loadingFeeds" class="h-7 w-48" />
+              <USelect
+                v-else
+                v-model="selectedFeedSlug"
+                :items="feedSelectItems"
+                value-key="value"
+                size="xs"
+                :placeholder="t('common.selectOption')"
+                :disabled="feeds.length === 0"
+                class="w-56"
+              />
+            </div>
+          </template>
+        </UDashboardToolbar>
       </template>
 
       <template #body>
@@ -310,211 +515,426 @@ async function submitYaml() {
             :description="t('publish.noFeedsHint')"
           />
 
-          <UCard :title="t('publish.uploadSection')">
-            <div v-if="loadingFeeds" class="space-y-4" aria-busy="true">
-              <div class="space-y-2">
-                <USkeleton class="h-3.5 w-24" />
-                <USkeleton class="h-9 w-full sm:max-w-md" />
-              </div>
-              <div
-                class="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-default px-6 py-10"
-              >
-                <USkeleton class="size-10 rounded-full" />
-                <USkeleton class="h-4 w-56" />
-                <USkeleton class="h-3.5 w-40" />
-              </div>
-            </div>
-
-            <div v-else class="space-y-4">
-              <UFormField :label="t('publish.selectFeed')" required>
-                <USelect
-                  v-model="selectedFeedSlug"
-                  :items="feedSelectItems"
-                  value-key="value"
-                  :placeholder="t('common.selectOption')"
-                  :disabled="feeds.length === 0"
-                  class="w-full sm:max-w-md"
-                />
-              </UFormField>
-
-              <ChunkedUploader
-                :feed-id="selectedFeed?.id ?? ''"
-                @completed="onBlobUploaded"
+          <!-- Mobile / Narrow Target Feed selector -->
+          <UCard class="sm:hidden">
+            <USkeleton v-if="loadingFeeds" class="h-9 w-full" />
+            <UFormField v-else :label="t('publish.selectFeed')" required>
+              <USelect
+                v-model="selectedFeedSlug"
+                :items="feedSelectItems"
+                value-key="value"
+                :placeholder="t('common.selectOption')"
+                :disabled="feeds.length === 0"
+                class="w-full"
               />
-            </div>
+            </UFormField>
           </UCard>
 
-          <UTabs
-            v-model="mode"
-            :items="modeTabs"
-            :content="false"
-            variant="link"
-            color="primary"
-          />
-
           <Transition name="wk-tab" mode="out-in">
-            <!-- Manual Metadata Form -->
-            <UCard v-if="mode === 'manual'" key="manual">
-              <form class="space-y-5" @submit.prevent="submitManual">
-                <div class="grid gap-4 sm:grid-cols-2">
-                  <UFormField :label="t('publish.packageIdentifier')" required>
-                    <UInput
-                      v-model="manual.packageIdentifier"
-                      placeholder="Contoso.MyApp"
-                      required
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.packageVersion')" required>
-                    <UInput
-                      v-model="manual.packageVersion"
-                      placeholder="1.0.0"
-                      required
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.packageName')" required>
-                    <UInput
-                      v-model="manual.packageName"
-                      required
-                      class="w-full"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.publisher')" required>
-                    <UInput
-                      v-model="manual.publisher"
-                      required
-                      class="w-full"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.license')" required>
-                    <UInput v-model="manual.license" required class="w-full" />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.moniker')">
-                    <UInput v-model="manual.moniker" class="w-full font-mono" />
-                  </UFormField>
-                </div>
-
-                <div class="grid gap-4 sm:grid-cols-2">
-                  <UFormField :label="t('publish.shortDescription')" required>
-                    <UInput
-                      v-model="manual.shortDescription"
-                      required
-                      class="w-full"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.tags')">
-                    <UInput
-                      v-model="manual.tagsText"
-                      placeholder="internal, productivity, agent"
-                      class="w-full"
-                    />
-                  </UFormField>
-                </div>
-
-                <USeparator />
-
-                <div class="grid gap-4 sm:grid-cols-3">
-                  <UFormField :label="t('publish.architecture')">
-                    <USelect
-                      v-model="manual.architecture"
-                      :items="archOptions"
-                      class="w-full"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.installerType')">
-                    <USelect
-                      v-model="manual.installerType"
-                      :items="installerTypeOptions"
-                      class="w-full"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.scope')">
-                    <USelect
-                      v-model="manual.scope"
-                      :items="scopeOptions"
-                      class="w-full"
-                    />
-                  </UFormField>
-                </div>
-
-                <div class="grid gap-4 sm:grid-cols-2">
-                  <UFormField :label="t('publish.blobSha256')">
-                    <UInput
-                      v-model="manual.blobSha256"
-                      :placeholder="t('publish.blobSha256Placeholder')"
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-
-                  <UFormField :label="t('publish.silentSwitch')">
-                    <UInput
-                      v-model="manual.silentSwitch"
-                      placeholder="/qn /norestart"
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-                </div>
-
-                <div
-                  v-if="!manual.blobSha256.trim()"
-                  class="grid gap-4 sm:grid-cols-2"
-                >
-                  <UFormField :label="t('publish.externalUrl')">
-                    <UInput
-                      v-model="manual.externalUrl"
-                      placeholder="https://"
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('publish.installerSha256')">
-                    <UInput
-                      v-model="manual.installerSha256"
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-                </div>
-
-                <div class="grid gap-4 sm:grid-cols-2">
-                  <UFormField :label="t('publish.productCode')">
-                    <UInput
-                      v-model="manual.productCode"
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('publish.upgradeCode')">
-                    <UInput
-                      v-model="manual.upgradeCode"
-                      class="w-full font-mono"
-                    />
-                  </UFormField>
-                </div>
-
-                <div
-                  class="flex flex-wrap items-center justify-between gap-4 border-t border-default pt-4"
-                >
-                  <USwitch
-                    v-model="manual.publishImmediately"
-                    :label="t('publish.publishImmediately')"
+            <!-- Manual Metadata Form + Single Binary CAS Upload -->
+            <div v-if="mode === 'manual'" key="manual" class="space-y-6">
+              <UCard :title="t('publish.uploadSection')">
+                <div class="space-y-4">
+                  <ChunkedUploader
+                    :feed-id="selectedFeed?.id ?? ''"
+                    @completed="onBlobUploaded"
                   />
-                  <UButton
-                    type="submit"
-                    :loading="submitting"
-                    :disabled="!selectedFeedSlug"
-                    icon="i-lucide-upload"
+
+                  <UAlert
+                    v-if="analyzeError"
+                    color="warning"
+                    variant="subtle"
+                    icon="i-lucide-triangle-alert"
+                    :description="analyzeError"
+                  />
+
+                  <div
+                    v-if="analyzing"
+                    class="flex items-center gap-2 text-xs text-muted"
                   >
-                    {{ t("publish.submitPublish") }}
+                    <USkeleton class="size-4 rounded-full" />
+                    <span>{{ t("publish.analyzingBinary") }}</span>
+                  </div>
+
+                  <div
+                    v-else-if="analysis"
+                    class="space-y-2 rounded-lg border border-default bg-muted/40 p-3 text-xs"
+                  >
+                    <div
+                      class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span class="font-medium text-highlighted">
+                        {{ t("publish.analysisSummary") }}
+                      </span>
+                      <StatusDot
+                        :tone="
+                          analysis.authenticode?.isSigned
+                            ? analysis.authenticode.isCryptographicallyValid
+                              ? 'success'
+                              : 'error'
+                            : 'warning'
+                        "
+                        :label="
+                          analysis.authenticode?.isSigned
+                            ? analysis.authenticode.isCryptographicallyValid
+                              ? t('packages.authSignedValid')
+                              : t('packages.authSignedInvalid')
+                            : t('packages.authUnsigned')
+                        "
+                      />
+                    </div>
+                    <div
+                      v-if="analysis.authenticode?.subject"
+                      class="font-mono text-muted"
+                    >
+                      {{ analysis.authenticode.subject }}
+                    </div>
+                    <div
+                      v-if="analysis.lintHints.length > 0"
+                      class="flex flex-wrap gap-1.5 pt-1"
+                    >
+                      <span
+                        v-for="hint in analysis.lintHints"
+                        :key="hint"
+                        class="rounded bg-warning/10 px-2 py-0.5 font-mono text-warning"
+                      >
+                        {{ t(`publish.lint.${hint}`) }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </UCard>
+
+              <UCard :title="t('publish.metadataSection')">
+                <form class="space-y-5" @submit.prevent="submitManual">
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField
+                      :label="t('publish.packageIdentifier')"
+                      required
+                    >
+                      <UInput
+                        v-model="manual.packageIdentifier"
+                        placeholder="Contoso.MyApp"
+                        required
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.packageVersion')" required>
+                      <UInput
+                        v-model="manual.packageVersion"
+                        placeholder="1.0.0"
+                        required
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.packageName')" required>
+                      <UInput
+                        v-model="manual.packageName"
+                        required
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.publisher')" required>
+                      <UInput
+                        v-model="manual.publisher"
+                        required
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.license')" required>
+                      <UInput
+                        v-model="manual.license"
+                        required
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.moniker')">
+                      <UInput
+                        v-model="manual.moniker"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField :label="t('publish.shortDescription')" required>
+                      <UInput
+                        v-model="manual.shortDescription"
+                        required
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.tags')">
+                      <UInput
+                        v-model="manual.tagsText"
+                        placeholder="internal, productivity, agent"
+                        class="w-full"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <USeparator />
+
+                  <div class="grid gap-4 sm:grid-cols-3">
+                    <UFormField :label="t('publish.architecture')">
+                      <USelect
+                        v-model="manual.architecture"
+                        :items="archOptions"
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.installerType')">
+                      <USelect
+                        v-model="manual.installerType"
+                        :items="installerTypeOptions"
+                        class="w-full"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.scope')">
+                      <USelect
+                        v-model="manual.scope"
+                        :items="scopeOptions"
+                        class="w-full"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField :label="t('publish.blobSha256')">
+                      <UInput
+                        v-model="manual.blobSha256"
+                        :placeholder="t('publish.blobSha256Placeholder')"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+
+                    <UFormField :label="t('publish.silentSwitch')">
+                      <UInput
+                        v-model="manual.silentSwitch"
+                        placeholder="/qn /norestart"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <div
+                    v-if="!manual.blobSha256.trim()"
+                    class="grid gap-4 sm:grid-cols-2"
+                  >
+                    <UFormField :label="t('publish.externalUrl')">
+                      <UInput
+                        v-model="manual.externalUrl"
+                        placeholder="https://"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('publish.installerSha256')">
+                      <UInput
+                        v-model="manual.installerSha256"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField :label="t('publish.productCode')">
+                      <UInput
+                        v-model="manual.productCode"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('publish.upgradeCode')">
+                      <UInput
+                        v-model="manual.upgradeCode"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <UFormField
+                    v-if="
+                      manual.installerType === 'msix' ||
+                      manual.installerType === 'appx'
+                    "
+                    :label="t('publish.packageFamilyName')"
+                  >
+                    <UInput
+                      v-model="manual.packageFamilyName"
+                      placeholder="Contoso.DesktopApp_8wekyb3d8bbwe"
+                      class="w-full font-mono"
+                    />
+                  </UFormField>
+
+                  <div
+                    v-if="manual.installerType === 'zip'"
+                    class="grid gap-4 sm:grid-cols-2"
+                  >
+                    <UFormField :label="t('publish.nestedInstallerType')">
+                      <UInput
+                        v-model="manual.nestedInstallerType"
+                        placeholder="msi"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('publish.nestedRelativePath')">
+                      <UInput
+                        v-model="manual.nestedRelativePath"
+                        placeholder="installer.msi"
+                        class="w-full font-mono"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <div
+                    class="flex flex-wrap items-center justify-between gap-4 border-t border-default pt-4"
+                  >
+                    <USwitch
+                      v-model="manual.publishImmediately"
+                      :label="t('publish.publishImmediately')"
+                    />
+                    <UButton
+                      type="submit"
+                      :loading="submitting"
+                      :disabled="!selectedFeedSlug"
+                      icon="i-lucide-upload"
+                    >
+                      {{ t("publish.submitPublish") }}
+                    </UButton>
+                  </div>
+                </form>
+              </UCard>
+            </div>
+
+            <!-- MSI + .mst Repackager (no redundant uploader above it) -->
+            <UCard
+              v-else-if="mode === 'msiBundle'"
+              key="msiBundle"
+              :title="t('publish.msiBundleTitle')"
+              :description="t('publish.msiBundleDesc')"
+            >
+              <div class="space-y-5">
+                <UAlert
+                  v-if="repackageError"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :description="repackageError"
+                />
+
+                <div class="space-y-2">
+                  <div class="text-xs font-medium text-highlighted">
+                    1. {{ t("publish.primaryMsiFile") }}
+                  </div>
+                  <ChunkedUploader
+                    :feed-id="selectedFeed?.id ?? ''"
+                    :title="t('publish.dropMsiTitle')"
+                    :hint="t('publish.dropMsiHint')"
+                    accept=".msi"
+                    @completed="onBundleMsiUploaded"
+                  />
+                  <div v-if="bundleMsi" class="font-mono text-xs text-success">
+                    {{ bundleMsi.fileName }} ({{
+                      bundleMsi.sha256.slice(0, 12)
+                    }}…)
+                  </div>
+                </div>
+
+                <div class="space-y-2">
+                  <div class="text-xs font-medium text-highlighted">
+                    2. {{ t("publish.mstTransformFiles") }}
+                  </div>
+                  <ChunkedUploader
+                    :feed-id="selectedFeed?.id ?? ''"
+                    :title="t('publish.dropMstTitle')"
+                    :hint="t('publish.dropMstHint')"
+                    accept=".mst"
+                    @completed="onBundleTransformUploaded"
+                  />
+                  <div
+                    v-if="bundleTransforms.length > 0"
+                    class="flex flex-wrap gap-2"
+                  >
+                    <span
+                      v-for="mst in bundleTransforms"
+                      :key="mst.sha256"
+                      class="inline-flex items-center gap-1 rounded bg-accented px-2 py-1 font-mono text-xs text-highlighted"
+                    >
+                      {{ mst.fileName }}
+                      <button
+                        type="button"
+                        class="text-muted hover:text-error"
+                        :aria-label="t('common.delete')"
+                        @click="
+                          bundleTransforms = bundleTransforms.filter(
+                            (x) => x.sha256 !== mst.sha256,
+                          )
+                        "
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                </div>
+
+                <div class="space-y-2">
+                  <div class="text-xs font-medium text-highlighted">
+                    3. {{ t("publish.companionFiles") }}
+                  </div>
+                  <ChunkedUploader
+                    :feed-id="selectedFeed?.id ?? ''"
+                    :title="t('publish.dropCompanionTitle')"
+                    :hint="t('publish.dropCompanionHint')"
+                    @completed="onBundleCompanionUploaded"
+                  />
+                  <div
+                    v-if="bundleCompanions.length > 0"
+                    class="flex flex-wrap gap-2"
+                  >
+                    <span
+                      v-for="comp in bundleCompanions"
+                      :key="comp.sha256"
+                      class="inline-flex items-center gap-1 rounded bg-accented px-2 py-1 font-mono text-xs text-highlighted"
+                    >
+                      {{ comp.fileName }}
+                      <button
+                        type="button"
+                        class="text-muted hover:text-error"
+                        :aria-label="t('common.delete')"
+                        @click="
+                          bundleCompanions = bundleCompanions.filter(
+                            (x) => x.sha256 !== comp.sha256,
+                          )
+                        "
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                </div>
+
+                <div class="flex justify-end border-t border-default pt-4">
+                  <UButton
+                    icon="i-lucide-package-plus"
+                    :loading="repackaging"
+                    :disabled="
+                      !bundleMsi ||
+                      (bundleTransforms.length === 0 &&
+                        bundleCompanions.length === 0)
+                    "
+                    @click="runMsiRepackage"
+                  >
+                    {{ t("publish.repackageButton") }}
                   </UButton>
                 </div>
-              </form>
+              </div>
             </UCard>
 
             <!-- WinGet YAML Import -->
@@ -576,6 +996,7 @@ async function submitYaml() {
                       color="error"
                       variant="ghost"
                       icon="i-lucide-trash-2"
+                      :aria-label="t('common.delete')"
                       @click="removeYamlEntry(idx)"
                     />
                   </div>
@@ -587,6 +1008,13 @@ async function submitYaml() {
                     placeholder="PackageIdentifier: Contoso.MyApp"
                   />
                 </div>
+
+                <ChunkedUploader
+                  :feed-id="selectedFeed?.id ?? ''"
+                  :title="t('publish.yamlUploadOptionalTitle')"
+                  :hint="t('publish.dropHint')"
+                  @completed="onYamlBlobUploaded"
+                />
 
                 <UFormField :label="t('publish.blobSha256')">
                   <UInput

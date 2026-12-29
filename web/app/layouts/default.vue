@@ -57,26 +57,52 @@ const navGroups = computed<NavigationMenuItem[][]>(() => {
   ];
 
   if (auth.isAuthenticated) {
-    registryItems.push({
-      label: t("nav.publish"),
-      icon: "i-lucide-upload",
-      to: "/publish",
-    });
+    registryItems.push(
+      {
+        label: t("nav.publish"),
+        icon: "i-lucide-upload",
+        to: "/publish",
+      },
+      {
+        label: t("nav.approvals"),
+        icon: "i-lucide-clipboard-check",
+        to: "/approvals",
+      },
+    );
   }
 
   const groups: NavigationMenuItem[][] = [registryItems];
 
+  const adminItems: NavigationMenuItem[] = [];
   if (auth.canManageRbac) {
+    adminItems.push({
+      label: t("nav.rbac"),
+      icon: "i-lucide-shield-check",
+      to: "/settings/rbac",
+    });
+  }
+  if (auth.canReadAudit) {
+    adminItems.push({
+      label: t("nav.audit"),
+      icon: "i-lucide-scroll-text",
+      to: "/settings/audit",
+    });
+  }
+  if (auth.canManageNotifications) {
+    adminItems.push({
+      label: t("nav.notifications"),
+      icon: "i-lucide-bell",
+      to: "/settings/notifications",
+    });
+  }
+
+  if (adminItems.length > 0) {
     groups.push([
       {
         label: t("nav.sectionAdmin"),
         type: "label",
       },
-      {
-        label: t("nav.rbac"),
-        icon: "i-lucide-shield-check",
-        to: "/settings/rbac",
-      },
+      ...adminItems,
     ]);
   }
 
@@ -100,12 +126,20 @@ const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
   ];
 
   if (auth.isAuthenticated) {
-    navCommands.push({
-      id: "nav-publish",
-      label: t("nav.publish"),
-      icon: "i-lucide-upload",
-      to: "/publish",
-    });
+    navCommands.push(
+      {
+        id: "nav-publish",
+        label: t("nav.publish"),
+        icon: "i-lucide-upload",
+        to: "/publish",
+      },
+      {
+        id: "nav-approvals",
+        label: t("nav.approvals"),
+        icon: "i-lucide-clipboard-check",
+        to: "/approvals",
+      },
+    );
   }
 
   if (auth.canManageRbac) {
@@ -114,6 +148,24 @@ const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
       label: t("nav.rbac"),
       icon: "i-lucide-shield-check",
       to: "/settings/rbac",
+    });
+  }
+
+  if (auth.canReadAudit) {
+    navCommands.push({
+      id: "nav-audit",
+      label: t("nav.audit"),
+      icon: "i-lucide-scroll-text",
+      to: "/settings/audit",
+    });
+  }
+
+  if (auth.canManageNotifications) {
+    navCommands.push({
+      id: "nav-notifications",
+      label: t("nav.notifications"),
+      icon: "i-lucide-bell",
+      to: "/settings/notifications",
     });
   }
 

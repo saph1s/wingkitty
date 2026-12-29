@@ -37,6 +37,16 @@ export const useAuthStore = defineStore("auth", () => {
     hasGlobalPermission("system.feeds.create"),
   );
 
+  const canReadAudit = computed(() => hasGlobalPermission("system.audit.read"));
+
+  const canManageAuditCheckpoints = computed(() =>
+    hasGlobalPermission("system.settings.manage"),
+  );
+
+  const canManageNotifications = computed(() =>
+    hasGlobalPermission("system.webhooks.manage"),
+  );
+
   async function fetchSession(force = false): Promise<AuthMeResponse | null> {
     if (loaded.value && !force) return session.value;
     if (inflightSession && !force) return inflightSession;
@@ -121,6 +131,9 @@ export const useAuthStore = defineStore("auth", () => {
     globalPermissions,
     canManageRbac,
     canCreateFeed,
+    canReadAudit,
+    canManageAuditCheckpoints,
+    canManageNotifications,
     hasGlobalPermission,
     notifyFeedsChanged,
     fetchSession,

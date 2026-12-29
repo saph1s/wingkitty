@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
+using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Options;
 using WingKitty.Core.Storage;
 
@@ -27,9 +28,23 @@ public sealed partial class UploadService(
         if (expectedSizeBytes < 0)
             throw new ArgumentOutOfRangeException(nameof(expectedSizeBytes), "Expected file size cannot be negative.");
 
-        var feedExists = await db.Feeds.AnyAsync(f => f.Id == feedId, cancellationToken);
-        if (!feedExists)
-            throw new KeyNotFoundException($"Feed '{feedId}' was not found.");
+        var maxTotalBytes = Math.Max(1024L * 1024L, options.Value.Storage.MaxTotalUploadBytes);
+        if (expectedSizeBytes > maxTotalBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(expectedSizeBytes),
+                $"Expected upload size exceeds maximum allowed limit of {maxTotalBytes} bytes.");
+        }
+
+        var feed = await db.Feeds
+                       .AsNoTracking()
+                       .Where(f => f.Id == feedId)
+                       .Select(f => new { f.Id, f.FeedType })
+                       .FirstOrDefaultAsync(cancellationToken)
+                   ?? throw new KeyNotFoundException($"Feed '{feedId}' was not found.");
+
+        if (feed.FeedType == FeedType.Virtual)
+            throw new InvalidOperationException("Cannot upload installer blobs directly to a Virtual feed.");
 
         var safeFileName = BlobStorageKey.SanitizeFileName(fileName);
         var safeContentType = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType.Trim();
@@ -70,7 +85,16 @@ public sealed partial class UploadService(
     }
 
     public async Task<UploadSession?> FindSessionAsync(Guid uploadId, CancellationToken cancellationToken = default) =>
-        await db.UploadSessions.FirstOrDefaultAsync(s => s.Id == uploadId, cancellationToken);
+        await db.UploadSessions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == uploadId, cancellationToken);
+
+    public async Task<Guid?> FindSessionFeedIdAsync(Guid uploadId, CancellationToken cancellationToken = default) =>
+        await db.UploadSessions
+            .AsNoTracking()
+            .Where(s => s.Id == uploadId)
+            .Select(s => (Guid?)s.FeedId)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<UploadSessionStatusResult?> GetStatusAsync(
         Guid uploadId,
@@ -130,17 +154,23 @@ public sealed partial class UploadService(
             cancellationToken);
 
         // Lock the session row on PostgreSQL so parallel part uploads never overwrite each other's Parts JSON.
-        var useTransaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
-        await using var tx = useTransaction
+        var isRelational = db.Database.IsRelational();
+        var ownsTransaction = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTransaction
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        if (useTransaction)
+        if (isRelational)
         {
             await db.Database.ExecuteSqlAsync(
                 $"SELECT 1 FROM upload_sessions WHERE \"Id\" = {uploadId} FOR UPDATE",
                 cancellationToken);
         }
+
+        // Detach any previously tracked instance so FirstOrDefaultAsync materializes the fresh row under FOR UPDATE
+        // without calling ReloadAsync (which does not reliably track ComplexCollection JSON mutations).
+        if (db.ChangeTracker.Entries<UploadSession>().FirstOrDefault(e => e.Entity.Id == uploadId) is { } tracked)
+            tracked.State = EntityState.Detached;
 
         var lockedSession = await db.UploadSessions.FirstOrDefaultAsync(s => s.Id == uploadId, cancellationToken)
                             ?? throw new KeyNotFoundException($"Upload session '{uploadId}' was not found.");
@@ -158,6 +188,14 @@ public sealed partial class UploadService(
             })
             .OrderBy(p => p.PartNumber)
             .ToList();
+
+        var maxTotalBytes = Math.Max(1024L * 1024L, options.Value.Storage.MaxTotalUploadBytes);
+        var cumulativeBytes = updatedParts.Sum(p => p.SizeBytes);
+        if (cumulativeBytes > maxTotalBytes)
+        {
+            throw new InvalidOperationException(
+                $"Cumulative uploaded size ({cumulativeBytes} bytes) exceeds maximum limit of {maxTotalBytes} bytes.");
+        }
 
         lockedSession.Parts = updatedParts;
         await db.SaveChangesAsync(cancellationToken);
@@ -177,6 +215,22 @@ public sealed partial class UploadService(
             ? null
             : BlobStorageKey.NormalizeSha256(expectedSha256);
 
+        var isRelational = db.Database.IsRelational();
+        var ownsTransaction = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTransaction
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (isRelational)
+        {
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT 1 FROM upload_sessions WHERE \"Id\" = {uploadId} FOR UPDATE",
+                cancellationToken);
+        }
+
+        if (db.ChangeTracker.Entries<UploadSession>().FirstOrDefault(e => e.Entity.Id == uploadId) is { } tracked)
+            tracked.State = EntityState.Detached;
+
         var session = await db.UploadSessions.FirstOrDefaultAsync(s => s.Id == uploadId, cancellationToken)
                       ?? throw new KeyNotFoundException($"Upload session '{uploadId}' was not found.");
 
@@ -194,6 +248,20 @@ public sealed partial class UploadService(
         if (parts.Length == 0)
             throw new InvalidOperationException("No parts have been uploaded for this session.");
 
+        var totalUploadedBytes = parts.Sum(p => p.SizeBytes);
+        var maxTotalBytes = Math.Max(1024L * 1024L, options.Value.Storage.MaxTotalUploadBytes);
+        if (totalUploadedBytes > maxTotalBytes)
+        {
+            throw new InvalidOperationException(
+                $"Upload size ({totalUploadedBytes} bytes) exceeds maximum allowed limit of {maxTotalBytes} bytes.");
+        }
+
+        if (session.ExpectedSizeBytes > 0 && totalUploadedBytes != session.ExpectedSizeBytes)
+        {
+            throw new InvalidOperationException(
+                $"Uploaded size ({totalUploadedBytes} bytes) does not match expected size ({session.ExpectedSizeBytes} bytes).");
+        }
+
         var stored = await blobStore.CompleteMultipartUploadAsync(
             session.TempStorageKey,
             session.ProviderUploadId,
@@ -205,14 +273,20 @@ public sealed partial class UploadService(
         if (normalizedExpected is not null &&
             !string.Equals(stored.Sha256, normalizedExpected, StringComparison.OrdinalIgnoreCase))
         {
-            // Clean up untracked CAS file and consumed session row so no orphaned storage remains.
-            var alreadyTracked = await db.Blobs.AsNoTracking()
-                .AnyAsync(b => b.Sha256 == stored.Sha256, CancellationToken.None);
-            if (!alreadyTracked)
-                await blobStore.DeleteAsync(stored.StorageKey, CancellationToken.None);
+            // Register the CAS object with RefCount=0 (and NO feed_blobs association) so DB-driven GC can
+            // safely collect it without racing concurrent uploads of identical content.
+            await blobRegistry.RegisterOrDeduplicateAsync(
+                stored,
+                session.FileName,
+                session.ContentType,
+                incrementRefCount: false,
+                CancellationToken.None);
 
             db.UploadSessions.Remove(session);
             await db.SaveChangesAsync(CancellationToken.None);
+
+            if (tx is not null)
+                await tx.CommitAsync(CancellationToken.None);
 
             throw new InvalidOperationException(
                 $"Uploaded file SHA-256 '{stored.Sha256}' does not match expected '{normalizedExpected}'.");
@@ -225,8 +299,13 @@ public sealed partial class UploadService(
             incrementRefCount: false,
             cancellationToken);
 
+        await blobRegistry.AssociateWithFeedAsync(session.FeedId, registered.Blob.Sha256, cancellationToken);
+
         db.UploadSessions.Remove(session);
         await db.SaveChangesAsync(cancellationToken);
+
+        if (tx is not null)
+            await tx.CommitAsync(cancellationToken);
 
         return new CompleteUploadResult(
             registered.Blob.Sha256,

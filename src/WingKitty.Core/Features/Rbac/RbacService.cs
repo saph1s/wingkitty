@@ -11,6 +11,14 @@ public sealed record FeedCatalogAccess(
     IReadOnlyList<string> ReadablePackagePrefixes,
     bool IncludeUnpublished);
 
+public sealed record ApprovalScopeFilter(
+    bool HasGlobalApproval,
+    HashSet<Guid> FullFeedIds,
+    Dictionary<Guid, IReadOnlyList<string>> PrefixScopedFeeds)
+{
+    public bool HasAnyScope => HasGlobalApproval || FullFeedIds.Count > 0 || PrefixScopedFeeds.Count > 0;
+}
+
 public interface IRbacService
 {
     Task<bool> HasPermissionAsync(
@@ -54,6 +62,10 @@ public interface IRbacService
 
     Task<HashSet<Guid>> GetReadableFeedIdsAsync(
         Guid? userId,
+        CancellationToken cancellationToken = default);
+
+    Task<ApprovalScopeFilter> GetApprovalScopesAsync(
+        Guid userId,
         CancellationToken cancellationToken = default);
 }
 
@@ -104,6 +116,32 @@ public sealed class RbacService(AppDbContext db) : IRbacService
         return bindings.Any(perms => perms.Contains(permission, StringComparer.Ordinal));
     }
 
+    private static readonly string[] UnpublishedCatalogPermissions =
+    [
+        Permissions.PackageUpload,
+        Permissions.PackagePublish,
+        Permissions.PackageApprove,
+        Permissions.PackageQuarantine,
+        Permissions.FeedManage,
+    ];
+
+    public async Task<ApprovalScopeFilter> GetApprovalScopesAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var groupIds = await GetActiveUserGroupIdsAsync(userId, cancellationToken);
+        if (groupIds is null)
+            return new ApprovalScopeFilter(false, [], []);
+
+        var bindings = await db.RoleBindings
+            .AsNoTracking()
+            .Where(b => b.UserId == userId || (b.GroupId != null && groupIds.Contains(b.GroupId.Value)))
+            .Select(b => new ScopedBindingProjection(b.ScopeType, b.FeedId, b.PackagePrefix, b.Role.Permissions))
+            .ToListAsync(cancellationToken);
+
+        return BuildApprovalScopeFilter(bindings);
+    }
+
     public async Task<FeedCatalogAccess> GetFeedCatalogAccessAsync(
         Guid? userId,
         Guid feedId,
@@ -113,52 +151,97 @@ public sealed class RbacService(AppDbContext db) : IRbacService
         if (!userId.HasValue)
             return new FeedCatalogAccess(allowAnonymousCatalog, allowAnonymousCatalog, [], false);
 
-        var user = await db.Users
-            .AsNoTracking()
-            .Where(u => u.Id == userId.Value && u.IsActive)
-            .OrderBy(u => u.Id)
-            .Select(u => new { GroupIds = u.GroupMemberships.Select(gm => gm.GroupId).ToList() })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (user is null)
+        var groupIds = await GetActiveUserGroupIdsAsync(userId.Value, cancellationToken);
+        if (groupIds is null)
             return new FeedCatalogAccess(allowAnonymousCatalog, allowAnonymousCatalog, [], false);
 
         var bindings = await db.RoleBindings
             .AsNoTracking()
             .Where(b =>
-                (b.UserId == userId.Value || (b.GroupId != null && user.GroupIds.Contains(b.GroupId.Value))) &&
+                (b.UserId == userId.Value || (b.GroupId != null && groupIds.Contains(b.GroupId.Value))) &&
                 (b.ScopeType == RoleScopeType.Global || b.FeedId == feedId))
-            .Select(b => new
-            {
-                b.ScopeType,
-                b.PackagePrefix,
-                b.Role.Permissions,
-            })
+            .Select(b => new ScopedBindingProjection(b.ScopeType, b.FeedId, b.PackagePrefix, b.Role.Permissions))
             .ToListAsync(cancellationToken);
 
+        return BuildFeedCatalogAccess(bindings, allowAnonymousCatalog);
+    }
+
+    private async Task<List<Guid>?> GetActiveUserGroupIdsAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var user = await db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId && u.IsActive)
+            .OrderBy(u => u.Id)
+            .Select(u => new { GroupIds = u.GroupMemberships.Select(gm => gm.GroupId).ToList() })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return user?.GroupIds;
+    }
+
+    private static ApprovalScopeFilter BuildApprovalScopeFilter(List<ScopedBindingProjection> bindings)
+    {
+        var fullFeeds = new HashSet<Guid>();
+        var prefixMap = new Dictionary<Guid, HashSet<string>>();
+
+        foreach (var b in bindings.Where(HasApprovalPermission))
+        {
+            if (b.ScopeType == RoleScopeType.Global)
+                return new ApprovalScopeFilter(true, fullFeeds, new Dictionary<Guid, IReadOnlyList<string>>());
+
+            if (!b.FeedId.HasValue)
+                continue;
+
+            RegisterApprovalBinding(b, b.FeedId.Value, fullFeeds, prefixMap);
+        }
+
+        var prefixes = prefixMap
+            .Where(kv => !fullFeeds.Contains(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value.ToArray());
+
+        return new ApprovalScopeFilter(false, fullFeeds, prefixes);
+    }
+
+    private static bool HasApprovalPermission(ScopedBindingProjection binding) =>
+        binding.Permissions.Contains(Permissions.PackageApprove, StringComparer.Ordinal) ||
+        binding.Permissions.Contains(Permissions.FeedManage, StringComparer.Ordinal);
+
+    private static void RegisterApprovalBinding(
+        ScopedBindingProjection binding,
+        Guid feedId,
+        HashSet<Guid> fullFeeds,
+        Dictionary<Guid, HashSet<string>> prefixMap)
+    {
+        if (binding.ScopeType == RoleScopeType.Feed)
+        {
+            fullFeeds.Add(feedId);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(binding.PackagePrefix))
+            return;
+
+        if (!prefixMap.TryGetValue(feedId, out var set))
+        {
+            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            prefixMap[feedId] = set;
+        }
+
+        set.Add(binding.PackagePrefix.Trim());
+    }
+
+    private static FeedCatalogAccess BuildFeedCatalogAccess(
+        List<ScopedBindingProjection> bindings,
+        bool allowAnonymousCatalog)
+    {
         var hasFullRead = allowAnonymousCatalog;
         var prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var includeUnpublished = false;
 
         foreach (var b in bindings)
         {
-            if (b.Permissions.Contains(Permissions.FeedRead, StringComparer.Ordinal))
-            {
-                if (b.ScopeType is RoleScopeType.Global or RoleScopeType.Feed)
-                    hasFullRead = true;
-                else if (!string.IsNullOrWhiteSpace(b.PackagePrefix))
-                    prefixes.Add(b.PackagePrefix.Trim());
-            }
-
-            if (!includeUnpublished && (
-                    b.Permissions.Contains(Permissions.PackageUpload, StringComparer.Ordinal) ||
-                    b.Permissions.Contains(Permissions.PackagePublish, StringComparer.Ordinal) ||
-                    b.Permissions.Contains(Permissions.PackageApprove, StringComparer.Ordinal) ||
-                    b.Permissions.Contains(Permissions.PackageQuarantine, StringComparer.Ordinal) ||
-                    b.Permissions.Contains(Permissions.FeedManage, StringComparer.Ordinal)))
-            {
-                includeUnpublished = true;
-            }
+            ApplyCatalogReadScope(b, ref hasFullRead, prefixes);
+            includeUnpublished |= UnpublishedCatalogPermissions.Any(p =>
+                b.Permissions.Contains(p, StringComparer.Ordinal));
         }
 
         var allowed = hasFullRead || prefixes.Count > 0;
@@ -168,6 +251,26 @@ public sealed class RbacService(AppDbContext db) : IRbacService
             hasFullRead ? [] : [.. prefixes],
             allowed && includeUnpublished);
     }
+
+    private static void ApplyCatalogReadScope(
+        ScopedBindingProjection binding,
+        ref bool hasFullRead,
+        HashSet<string> prefixes)
+    {
+        if (!binding.Permissions.Contains(Permissions.FeedRead, StringComparer.Ordinal))
+            return;
+
+        if (binding.ScopeType is RoleScopeType.Global or RoleScopeType.Feed)
+            hasFullRead = true;
+        else if (!string.IsNullOrWhiteSpace(binding.PackagePrefix))
+            prefixes.Add(binding.PackagePrefix.Trim());
+    }
+
+    private sealed record ScopedBindingProjection(
+        RoleScopeType ScopeType,
+        Guid? FeedId,
+        string? PackagePrefix,
+        string[] Permissions);
 
     public async Task<EffectivePermissionsResult?> GetEffectivePermissionsAsync(
         Guid userId,

@@ -15,7 +15,9 @@ public sealed record CreateFeedRequest(
     bool AllowAnonymousCatalog = false,
     bool RequireAuthenticode = false,
     bool RequireFourEyesApproval = false,
-    string[]? AllowedCidrs = null);
+    [property: MaxLength(128)] string[]? AllowedCidrs = null,
+    bool IsImmutable = false,
+    [property: MaxLength(128)] string[]? AllowedAuthenticodeThumbprints = null);
 
 public sealed record UpdateFeedRequest(
     [property: Required, StringLength(128, MinimumLength = 2)]
@@ -26,12 +28,14 @@ public sealed record UpdateFeedRequest(
     bool AllowAnonymousCatalog = false,
     bool RequireAuthenticode = false,
     bool RequireFourEyesApproval = false,
-    string[]? AllowedCidrs = null);
+    [property: MaxLength(128)] string[]? AllowedCidrs = null,
+    bool IsImmutable = false,
+    [property: MaxLength(128)] string[]? AllowedAuthenticodeThumbprints = null);
 
 public sealed record CreateFeedTokenRequest(
     [property: Required, StringLength(128, MinimumLength = 2)]
     string Name,
-    string[]? Scopes = null,
+    [property: MaxLength(10)] string[]? Scopes = null,
     DateTimeOffset? ExpiresAt = null);
 
 public sealed record RotateFeedTokenRequest(

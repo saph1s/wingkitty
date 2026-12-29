@@ -14,8 +14,10 @@ public sealed class Feed
     public bool AllowAnonymousCatalog { get; set; }
     public bool RequireAuthenticode { get; set; }
     public bool RequireFourEyesApproval { get; set; }
+    public bool IsImmutable { get; set; }
     public bool MirrorRehostBinaries { get; set; } = true;
     public string[] AllowedCidrs { get; set; } = [];
+    public string[] AllowedAuthenticodeThumbprints { get; set; } = [];
     public string? SettingsJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
