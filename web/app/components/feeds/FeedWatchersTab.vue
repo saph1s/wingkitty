@@ -346,10 +346,14 @@ async function runNow(w: WatcherDto) {
     const noAssets = data.newVersionDetected && matchedCount === 0;
     toast.add({
       title: hasImport
-        ? t("watchers.runNewVersion", {
-            version: data.detectedVersion ?? "",
-            count: matchedCount,
-          })
+        ? t(
+            "watchers.runNewVersion",
+            {
+              version: data.detectedVersion ?? "",
+              count: matchedCount,
+            },
+            matchedCount,
+          )
         : noAssets
           ? t("watchers.runNoAssetsMatched", {
               version: data.detectedVersion ?? "",

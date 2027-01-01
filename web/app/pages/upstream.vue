@@ -116,14 +116,43 @@ function statusLabel(status: PackageVersionStatus) {
   return t("packages.statusDraft");
 }
 
+const importFeedCanImport = ref(true);
+let importPermReqId = 0;
+
 function defaultRehostForFeed(slug: string): boolean {
   const feed = feeds.value.find((f) => f.slug === slug);
   return feed?.feedType === "Mirror";
 }
 
+async function checkImportFeedPermission(slug: string) {
+  const reqId = ++importPermReqId;
+  const userId = auth.session?.userId;
+  const feed = feeds.value.find((f) => f.slug === slug);
+  if (!slug || !feed || !auth.isAuthenticated || !userId) {
+    importFeedCanImport.value = false;
+    return;
+  }
+  try {
+    const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
+      params: { query: { userId, feedId: feed.id } },
+    });
+    if (reqId !== importPermReqId) return;
+    importFeedCanImport.value =
+      data?.effectivePermissions?.includes("mirror.import") ?? false;
+  } catch {
+    if (reqId !== importPermReqId) return;
+    importFeedCanImport.value = true;
+  }
+}
+
 watch(importFeedSlug, (slug) => {
   if (!rehostTouched.value && slug) {
     rehostBinaries.value = defaultRehostForFeed(slug);
+  }
+  if (slug) {
+    void checkImportFeedPermission(slug);
+  } else {
+    importFeedCanImport.value = false;
   }
 });
 
@@ -594,6 +623,14 @@ async function handleImport() {
                 />
               </UFormField>
 
+              <UAlert
+                v-if="importFeedSlug && !importFeedCanImport"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-lock"
+                :description="t('upstream.missingImportPermission')"
+              />
+
               <UFormField :label="t('upstream.version')" required>
                 <USelect
                   v-model="importVersion"
@@ -652,6 +689,7 @@ async function handleImport() {
                 !selectedPkg ||
                 !importFeedSlug ||
                 !importVersion ||
+                !importFeedCanImport ||
                 isUpstreamUnavailable
               "
             >

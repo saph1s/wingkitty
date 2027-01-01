@@ -475,9 +475,40 @@ async function confirmDeleteVersion() {
   }
 }
 
+const promoteTargetCanPromote = ref(true);
+let promotePermReqId = 0;
+
+async function checkPromoteTargetPermission(slug: string) {
+  const reqId = ++promotePermReqId;
+  const userId = auth.session?.userId;
+  const target = availableTargetFeeds.value.find((f) => f.slug === slug);
+  if (!slug || !target || !auth.isAuthenticated || !userId) {
+    promoteTargetCanPromote.value = false;
+    return;
+  }
+  try {
+    const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
+      params: { query: { userId, feedId: target.id } },
+    });
+    if (reqId !== promotePermReqId) return;
+    promoteTargetCanPromote.value =
+      data?.effectivePermissions?.includes("package.promote") ?? false;
+  } catch {
+    if (reqId !== promotePermReqId) return;
+    promoteTargetCanPromote.value = true;
+  }
+}
+
+watch(promoteTargetSlug, (slug) => {
+  if (slug && promoteOpen.value) {
+    void checkPromoteTargetPermission(slug);
+  }
+});
+
 async function openPromoteModal() {
   promoteError.value = null;
   promoteComment.value = "";
+  promoteTargetCanPromote.value = true;
   promoteOpen.value = true;
   try {
     const { data, error } = await apiClient.GET("/api/v1/feeds");
@@ -488,6 +519,9 @@ async function openPromoteModal() {
     availableTargetFeeds.value = data ?? [];
     const first = promoteFeedItems.value[0]?.value ?? "";
     promoteTargetSlug.value = first;
+    if (first) {
+      void checkPromoteTargetPermission(first);
+    }
   } catch (err) {
     promoteError.value =
       err instanceof Error ? err.message : t("feeds.loadFailed");
@@ -645,10 +679,13 @@ async function handleCheckLinks() {
       }),
     };
     if (Number(data.autoQuarantinedCount) > 0) {
+      const quarantinedCount = Number(data.autoQuarantinedCount);
       toast.add({
-        title: t("linkHealth.autoQuarantinedToast", {
-          count: data.autoQuarantinedCount,
-        }),
+        title: t(
+          "linkHealth.autoQuarantinedToast",
+          { count: quarantinedCount },
+          quarantinedCount,
+        ),
         icon: "i-lucide-shield-alert",
         color: "error",
       });
@@ -1304,6 +1341,13 @@ async function copyText(text: string, markCmd = false) {
                   class="w-full"
                 />
               </UFormField>
+              <UAlert
+                v-if="promoteTargetSlug && !promoteTargetCanPromote"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-lock"
+                :description="t('packages.missingPromotePermission')"
+              />
               <UFormField :label="t('packages.promoteComment')">
                 <UTextarea v-model="promoteComment" :rows="2" class="w-full" />
               </UFormField>
@@ -1323,7 +1367,7 @@ async function copyText(text: string, markCmd = false) {
               type="submit"
               form="promote-version-form"
               :loading="mutating"
-              :disabled="!promoteTargetSlug"
+              :disabled="!promoteTargetSlug || !promoteTargetCanPromote"
             >
               {{ t("packages.promote") }}
             </UButton>

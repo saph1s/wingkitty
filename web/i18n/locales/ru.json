@@ -71,7 +71,9 @@
     "createAdmin": "Создать SuperAdmin",
     "orDivider": "или локальный аккаунт",
     "browsePublic": "Открыть публичные фиды",
-    "authFailed": "Ошибка аутентификации"
+    "authFailed": "Ошибка аутентификации",
+    "invalidCredentials": "Неверное имя пользователя или пароль",
+    "setupFailed": "Ошибка первоначальной настройки"
   },
   "dashboard": {
     "title": "Обзор",
@@ -240,6 +242,7 @@
     "promoteTitle": "Продвижение версии в другой фид",
     "targetFeed": "Целевой фид",
     "promoteComment": "Комментарий релиза (необязательно)",
+    "missingPromotePermission": "У вас нет права package.promote на этот фид.",
     "promotedToast": "Продвинуто в {feed} ({status})",
     "pin": "Закрепить версию",
     "unpin": "Открепить версию",
@@ -484,6 +487,7 @@
     "disabledTitle": "Каталог апстрима отключён",
     "disabledDesc": "Включите синхронизацию апстрима в конфигурации сервера, чтобы обновлять индекс и импортировать пакеты",
     "noWritableFeeds": "Нет доступных фидов типа «Локальный» или «Зеркало» для импорта",
+    "missingImportPermission": "У вас нет права mirror.import на этот фид.",
     "noVersionsAvailable": "Нет доступных версий",
     "feedsLoadFailed": "Не удалось загрузить список целевых фидов",
     "airGapImportHint": "Недоступно при активном режиме air-gap или отключённом апстриме",

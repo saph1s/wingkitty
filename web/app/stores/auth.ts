@@ -84,6 +84,7 @@ export const useAuthStore = defineStore("auth", () => {
   async function loginLocal(
     username: string,
     password: string,
+    fallbackError?: string,
   ): Promise<{ ok: boolean; error?: string }> {
     const { data, error } = await apiClient.POST("/api/v1/auth/login", {
       body: { username, password },
@@ -91,7 +92,7 @@ export const useAuthStore = defineStore("auth", () => {
     if (error || !data) {
       return {
         ok: false,
-        error: formatApiError(error, "Invalid credentials"),
+        error: formatApiError(error, fallbackError),
       };
     }
     sessionReqId++;
@@ -102,12 +103,15 @@ export const useAuthStore = defineStore("auth", () => {
     return { ok: true };
   }
 
-  async function setupInitialAdmin(payload: {
-    username: string;
-    password: string;
-    email?: string | null;
-    displayName?: string | null;
-  }): Promise<{ ok: boolean; error?: string }> {
+  async function setupInitialAdmin(
+    payload: {
+      username: string;
+      password: string;
+      email?: string | null;
+      displayName?: string | null;
+    },
+    fallbackError?: string,
+  ): Promise<{ ok: boolean; error?: string }> {
     const { data, error } = await apiClient.POST("/api/v1/auth/setup", {
       body: {
         username: payload.username,
@@ -119,7 +123,7 @@ export const useAuthStore = defineStore("auth", () => {
     if (error || !data) {
       return {
         ok: false,
-        error: formatApiError(error, "Initial setup failed"),
+        error: formatApiError(error, fallbackError),
       };
     }
     sessionReqId++;
