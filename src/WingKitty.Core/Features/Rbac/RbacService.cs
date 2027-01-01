@@ -9,7 +9,8 @@ public sealed record FeedCatalogAccess(
     bool Allowed,
     bool HasFullFeedRead,
     IReadOnlyList<string> ReadablePackagePrefixes,
-    bool IncludeUnpublished);
+    bool IncludeUnpublished,
+    IReadOnlyList<string>? UnpublishedPackagePrefixes = null);
 
 public sealed record ApprovalScopeFilter(
     bool HasGlobalApproval,
@@ -272,14 +273,22 @@ public sealed class RbacService(AppDbContext db) : IRbacService
         bool allowAnonymousCatalog)
     {
         var hasFullRead = allowAnonymousCatalog;
+        var hasFullUnpublished = false;
         var prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var includeUnpublished = false;
+        var unpublishedPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var b in bindings)
         {
             ApplyCatalogReadScope(b, ref hasFullRead, prefixes);
-            includeUnpublished |= UnpublishedCatalogPermissions.Any(p =>
+            var grantsUnpublished = UnpublishedCatalogPermissions.Any(p =>
                 b.Permissions.Contains(p, StringComparer.Ordinal));
+            if (!grantsUnpublished)
+                continue;
+
+            if (b.ScopeType is RoleScopeType.Global or RoleScopeType.Feed)
+                hasFullUnpublished = true;
+            else if (!string.IsNullOrWhiteSpace(b.PackagePrefix))
+                unpublishedPrefixes.Add(b.PackagePrefix.Trim());
         }
 
         var allowed = hasFullRead || prefixes.Count > 0;
@@ -287,7 +296,8 @@ public sealed class RbacService(AppDbContext db) : IRbacService
             allowed,
             hasFullRead,
             hasFullRead ? [] : [.. prefixes],
-            allowed && includeUnpublished);
+            allowed && hasFullUnpublished,
+            allowed && !hasFullUnpublished ? [.. unpublishedPrefixes] : []);
     }
 
     private static void ApplyCatalogReadScope(

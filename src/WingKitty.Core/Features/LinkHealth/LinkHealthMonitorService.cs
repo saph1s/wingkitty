@@ -220,7 +220,7 @@ public sealed partial class LinkHealthMonitorService(
 
         try
         {
-            var (headResp, resolvedUri) = await UpstreamHttpClientFactory.SendMethodWithSafeRedirectsAsync(
+            var (headResp, resolvedUri) = await SendWithTransientRetryAsync(
                 client, HttpMethod.Head, initialUri, options, configureRequest: null, cancellationToken);
 
             long? contentLength;
@@ -234,7 +234,7 @@ public sealed partial class LinkHealthMonitorService(
                     or HttpStatusCode.NotImplemented
                     or HttpStatusCode.Forbidden)
                 {
-                    var (rangeResp, rangeUri) = await UpstreamHttpClientFactory.SendMethodWithSafeRedirectsAsync(
+                    var (rangeResp, rangeUri) = await SendWithTransientRetryAsync(
                         client,
                         HttpMethod.Get,
                         resolvedUri,
@@ -667,6 +667,45 @@ public sealed partial class LinkHealthMonitorService(
         public SemaphoreSlim Semaphore { get; } = new(1, 1);
         public int RefCount { get; set; }
     }
+
+    private static async Task<(HttpResponseMessage Response, Uri ResolvedUri)> SendWithTransientRetryAsync(
+        HttpClient client,
+        HttpMethod method,
+        Uri uri,
+        WingKittyOptions options,
+        Action<HttpRequestMessage>? configureRequest,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var (response, resolvedUri) = await UpstreamHttpClientFactory.SendMethodWithSafeRedirectsAsync(
+                    client, method, uri, options, configureRequest, cancellationToken);
+
+                if (attempt == 0 && IsTransientStatus(response.StatusCode))
+                {
+                    response.Dispose();
+                    await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                    continue;
+                }
+
+                return (response, resolvedUri);
+            }
+            catch (Exception ex) when (attempt == 0 &&
+                                       ex is HttpRequestException or TimeoutException &&
+                                       !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            }
+        }
+    }
+
+    private static bool IsTransientStatus(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.TooManyRequests
+            or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable
+            or HttpStatusCode.GatewayTimeout;
 
     private sealed record PendingTransitionAlert(
         Feed Feed,

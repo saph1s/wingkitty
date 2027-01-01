@@ -17,7 +17,6 @@ public sealed partial class UpstreamSyncService(
     TimeProvider timeProvider,
     ILogger<UpstreamSyncService> logger)
 {
-    private const long SyncAdvisoryLockKey = 7_310_002_001L;
     private const int MaxSearchQueryLength = 128;
     private const int MaxVersionsCount = 256;
     private const int MaxTagsCount = 64;
@@ -139,34 +138,21 @@ public sealed partial class UpstreamSyncService(
                 $"Upstream SourceMsixUrl must be an absolute HTTP or HTTPS URL: '{UpstreamHttpClientFactory.SanitizeUrlForError(sourceUrl)}'.");
         }
 
-        var isRelational = db.Database.IsRelational();
-        var connectionOpened = false;
-        var lockAcquired = false;
+        var leaseToken = Guid.CreateVersion7();
+        var leaseAcquired = await TryAcquireLeaseAsync(sourceName, sourceUrl, leaseToken, cancellationToken);
+        if (!leaseAcquired)
+        {
+            throw new InvalidOperationException(
+                $"An upstream index sync for '{sourceName}' is already running.");
+        }
+
         try
         {
-            if (isRelational)
-            {
-                await db.Database.OpenConnectionAsync(cancellationToken);
-                connectionOpened = true;
-                lockAcquired = await TryAcquireSessionLockAsync(cancellationToken);
-                if (!lockAcquired)
-                {
-                    throw new InvalidOperationException(
-                        $"An upstream index sync for '{sourceName}' is already running.");
-                }
-            }
-
-            return await SyncIndexCoreAsync(sourceName, sourceUrl, sourceUri, force, options, cancellationToken);
+            return await SyncIndexCoreAsync(sourceName, sourceUrl, sourceUri, force, leaseToken, options, cancellationToken);
         }
         finally
         {
-            if (connectionOpened)
-            {
-                if (lockAcquired)
-                    await ReleaseSessionLockAsync();
-
-                await db.Database.CloseConnectionAsync();
-            }
+            await ReleaseLeaseAsync(sourceName, leaseToken);
         }
     }
 
@@ -175,6 +161,7 @@ public sealed partial class UpstreamSyncService(
         string sourceUrl,
         Uri sourceUri,
         bool force,
+        Guid leaseToken,
         WingKittyOptions options,
         CancellationToken cancellationToken)
     {
@@ -233,6 +220,8 @@ public sealed partial class UpstreamSyncService(
                     state.LastModifiedHeader = Truncate(newLastModified, 128);
                 state.LastSucceededAt = doneAt;
                 state.LastError = null;
+                state.LockedUntil = null;
+                state.LockToken = null;
                 await db.SaveChangesAsync(cancellationToken);
                 LogIndexNotModified(logger, sourceName);
                 return new UpstreamSyncResultDto(true, state.PackageCount, doneAt, state.ETag);
@@ -240,12 +229,18 @@ public sealed partial class UpstreamSyncService(
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException(
-                    $"Failed to download upstream source.msix (HTTP {(int)response.StatusCode}).");
+                var mappedStatus = response.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.TooManyRequests
+                    ? 503
+                    : 502;
+                throw new UpstreamRequestException(
+                    $"Failed to download upstream source.msix (HTTP {(int)response.StatusCode}).",
+                    mappedStatus);
             }
 
             await UpstreamHttpClientFactory.DownloadToFileBoundedAsync(
                 response, msixPath, options.Upstream.MaxSourceMsixBytes, cancellationToken);
+
+            await RenewLeaseAsync(sourceName, leaseToken, cancellationToken);
 
             await WinGetSourceIndexReader.ExtractIndexDbFromMsixAsync(
                 msixPath, indexDbPath, options.Upstream.MaxIndexDbBytes, cancellationToken);
@@ -264,6 +259,18 @@ public sealed partial class UpstreamSyncService(
 
             LogIndexSynced(logger, sourceName, packageCount);
             return new UpstreamSyncResultDto(false, packageCount, completedAt, etag);
+        }
+        catch (HttpRequestException ex)
+        {
+            db.ChangeTracker.Clear();
+            var sanitizedError = Truncate(NotificationChannelHelpers.SanitizeErrorMessage(ex.Message), 2000);
+            await db.UpstreamSyncStates
+                .Where(s => s.SourceName == sourceName)
+                .ExecuteUpdateAsync(
+                    s => s.SetProperty(x => x.LastError, sanitizedError),
+                    CancellationToken.None);
+            LogIndexSyncFailed(logger, ex, sourceName);
+            throw new UpstreamRequestException($"Upstream sync transport failure: {sanitizedError}", 502, ex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -344,16 +351,30 @@ public sealed partial class UpstreamSyncService(
 
             if (existing.TryGetValue(key, out var current))
             {
-                current.PackageIdentifier = packageId;
-                current.Name = name;
-                current.Publisher = publisher;
-                current.Moniker = moniker;
-                current.LatestVersion = latestVersion;
-                current.Versions = versions;
-                current.Tags = tags;
-                current.Commands = commands;
-                current.SearchText = searchText;
-                current.SyncedAt = syncedAt;
+                var changed =
+                    !string.Equals(current.PackageIdentifier, packageId, StringComparison.Ordinal) ||
+                    !string.Equals(current.Name, name, StringComparison.Ordinal) ||
+                    !string.Equals(current.Publisher, publisher, StringComparison.Ordinal) ||
+                    !string.Equals(current.Moniker, moniker, StringComparison.Ordinal) ||
+                    !string.Equals(current.LatestVersion, latestVersion, StringComparison.Ordinal) ||
+                    !string.Equals(current.SearchText, searchText, StringComparison.Ordinal) ||
+                    !current.Versions.AsSpan().SequenceEqual(versions) ||
+                    !current.Tags.AsSpan().SequenceEqual(tags) ||
+                    !current.Commands.AsSpan().SequenceEqual(commands);
+
+                if (changed)
+                {
+                    current.PackageIdentifier = packageId;
+                    current.Name = name;
+                    current.Publisher = publisher;
+                    current.Moniker = moniker;
+                    current.LatestVersion = latestVersion;
+                    current.Versions = versions;
+                    current.Tags = tags;
+                    current.Commands = commands;
+                    current.SearchText = searchText;
+                    current.SyncedAt = syncedAt;
+                }
             }
             else
             {
@@ -386,6 +407,8 @@ public sealed partial class UpstreamSyncService(
         state.LastSucceededAt = syncedAt;
         state.PackageCount = seenIds.Count;
         state.LastError = null;
+        state.LockedUntil = null;
+        state.LockToken = null;
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -395,27 +418,78 @@ public sealed partial class UpstreamSyncService(
         return seenIds.Count;
     }
 
-    private async Task<bool> TryAcquireSessionLockAsync(CancellationToken cancellationToken)
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(10);
+
+    private async Task<bool> TryAcquireLeaseAsync(
+        string sourceName,
+        string sourceUrl,
+        Guid leaseToken,
+        CancellationToken cancellationToken)
     {
-        var conn = db.Database.GetDbConnection();
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT pg_try_advisory_lock({SyncAdvisoryLockKey});";
-        var result = await cmd.ExecuteScalarAsync(cancellationToken);
-        return result is true;
+        var now = timeProvider.GetUtcNow();
+        var expiresAt = now.Add(LeaseDuration);
+
+        var updated = await db.UpstreamSyncStates
+            .Where(s => s.SourceName == sourceName && (s.LockedUntil == null || s.LockedUntil <= now))
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.LockedUntil, expiresAt)
+                    .SetProperty(x => x.LockToken, leaseToken)
+                    .SetProperty(x => x.LastAttemptedAt, now),
+                cancellationToken);
+
+        if (updated > 0)
+            return true;
+
+        var exists = await db.UpstreamSyncStates
+            .AsNoTracking()
+            .AnyAsync(s => s.SourceName == sourceName, cancellationToken);
+        if (exists)
+            return false;
+
+        try
+        {
+            db.UpstreamSyncStates.Add(new UpstreamSyncState
+            {
+                SourceName = sourceName,
+                SourceUrl = sourceUrl,
+                LastAttemptedAt = now,
+                LockedUntil = expiresAt,
+                LockToken = leaseToken,
+            });
+            await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
     }
 
-    private async Task ReleaseSessionLockAsync()
+    private async Task RenewLeaseAsync(string sourceName, Guid leaseToken, CancellationToken cancellationToken)
+    {
+        var expiresAt = timeProvider.GetUtcNow().Add(LeaseDuration);
+        await db.UpstreamSyncStates
+            .Where(s => s.SourceName == sourceName && s.LockToken == leaseToken)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.LockedUntil, expiresAt),
+                cancellationToken);
+    }
+
+    private async Task ReleaseLeaseAsync(string sourceName, Guid leaseToken)
     {
         try
         {
-            var conn = db.Database.GetDbConnection();
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SELECT pg_advisory_unlock({SyncAdvisoryLockKey});";
-            await cmd.ExecuteScalarAsync(CancellationToken.None);
+            await db.UpstreamSyncStates
+                .Where(s => s.SourceName == sourceName && s.LockToken == leaseToken)
+                .ExecuteUpdateAsync(
+                    s => s.SetProperty(x => x.LockedUntil, (DateTimeOffset?)null)
+                        .SetProperty(x => x.LockToken, (Guid?)null),
+                    CancellationToken.None);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Data.Common.DbException)
         {
-            // Connection teardown releases session advisory locks automatically.
+            // Lease expires automatically via LockedUntil.
         }
     }
 

@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261231230151_AddPhase3GitOpsRepositories";
+    public override string LastMigrationId => "20270101014108_AddPhase3AuditFollowUps";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -437,7 +437,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("Name")
                     .IsRequired()
                     .HasMaxLength(128)
-                    .HasColumnType("character varying(128)");
+                    .HasColumnType("citext");
 
                 b.Property<string>("Provider")
                     .IsRequired()
@@ -694,6 +694,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("BlobSha256");
+
+                b.HasIndex("LastCheckedAt")
+                    .HasFilter("\"BlobSha256\" IS NULL AND \"ExternalUrl\" IS NOT NULL");
 
                 b.HasIndex("PackageFamilyName");
 
@@ -1072,6 +1075,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("role_bindings", t =>
                     {
+                        t.HasCheckConstraint("ck_role_bindings_scope_consistency", "(\"ScopeType\" = 'Global' AND \"FeedId\" IS NULL AND \"PackagePrefix\" IS NULL) OR (\"ScopeType\" = 'Feed' AND \"FeedId\" IS NOT NULL AND \"PackagePrefix\" IS NULL) OR (\"ScopeType\" = 'PackagePrefix' AND \"FeedId\" IS NOT NULL AND \"PackagePrefix\" IS NOT NULL AND btrim(\"PackagePrefix\") <> '')");
+
                         t.HasCheckConstraint("ck_role_bindings_subject_xor", "(\"UserId\" IS NOT NULL AND \"GroupId\" IS NULL) OR (\"UserId\" IS NULL AND \"GroupId\" IS NOT NULL)");
                     });
             });
@@ -1288,6 +1293,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(128)");
 
                 b.Property<DateTimeOffset?>("LastSucceededAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LockToken")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("LockedUntil")
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<int>("PackageCount")

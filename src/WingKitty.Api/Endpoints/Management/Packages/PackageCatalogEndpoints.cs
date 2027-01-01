@@ -69,7 +69,14 @@ public sealed class PackageCatalogEndpoints : IEndpointModule
 
         var allowedPrefixes = access.HasFullFeedRead ? null : access.ReadablePackagePrefixes;
         return Results.Ok(await queryService.ListPackagesForFeedAsync(
-            feed, access.IncludeUnpublished, q, page ?? 1, pageSize ?? 25, allowedPrefixes, ct));
+            feed,
+            access.IncludeUnpublished,
+            q,
+            page ?? 1,
+            pageSize ?? 25,
+            allowedPrefixes,
+            access.UnpublishedPackagePrefixes,
+            ct));
     }
 
     private static async Task<IResult> GetPackageDetailAsync(

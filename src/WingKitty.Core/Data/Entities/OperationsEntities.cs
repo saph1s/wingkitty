@@ -169,6 +169,8 @@ public sealed class UpstreamSyncState
     public DateTimeOffset? LastSucceededAt { get; set; }
     public int PackageCount { get; set; }
     public string? LastError { get; set; }
+    public DateTimeOffset? LockedUntil { get; set; }
+    public Guid? LockToken { get; set; }
 }
 
 public sealed class GitOpsRepository

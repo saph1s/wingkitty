@@ -9,6 +9,16 @@ namespace WingKitty.Core.Features.Upstream;
 
 public sealed class AirGapDisabledException(string message) : InvalidOperationException(message);
 
+/// <summary>
+/// Represents an upstream HTTP, transport, or SSRF-policy failure that should map to 502/503
+/// rather than 409 Conflict on Management API routes.
+/// </summary>
+public sealed class UpstreamRequestException(string message, int statusCode = 502, Exception? innerException = null)
+    : InvalidOperationException(message, innerException)
+{
+    public int StatusCode { get; } = statusCode;
+}
+
 public sealed record DownloadedFileResult(
     string Sha256,
     string Sha512,

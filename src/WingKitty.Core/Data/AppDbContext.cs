@@ -221,6 +221,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.HasIndex(x => x.ProductCode);
             entity.HasIndex(x => x.UpgradeCode);
             entity.HasIndex(x => x.PackageFamilyName);
+            entity.HasIndex(x => x.LastCheckedAt)
+                .HasFilter("\"BlobSha256\" IS NULL AND \"ExternalUrl\" IS NOT NULL");
             entity.HasOne(x => x.PackageVersion)
                 .WithMany(v => v.Installers)
                 .HasForeignKey(x => x.PackageVersionId)
@@ -311,6 +313,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 table.HasCheckConstraint(
                     "ck_role_bindings_subject_xor",
                     "(\"UserId\" IS NOT NULL AND \"GroupId\" IS NULL) OR (\"UserId\" IS NULL AND \"GroupId\" IS NOT NULL)");
+                table.HasCheckConstraint(
+                    "ck_role_bindings_scope_consistency",
+                    "(\"ScopeType\" = 'Global' AND \"FeedId\" IS NULL AND \"PackagePrefix\" IS NULL) OR " +
+                    "(\"ScopeType\" = 'Feed' AND \"FeedId\" IS NOT NULL AND \"PackagePrefix\" IS NULL) OR " +
+                    "(\"ScopeType\" = 'PackagePrefix' AND \"FeedId\" IS NOT NULL AND \"PackagePrefix\" IS NOT NULL AND btrim(\"PackagePrefix\") <> '')");
             });
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
@@ -518,7 +525,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.ToTable("gitops_repositories");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("uuidv7()");
-            entity.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Name).HasColumnType("citext").HasMaxLength(128).IsRequired();
             entity.Property(x => x.Provider).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.RepositoryUrl).HasMaxLength(1024).IsRequired();
             entity.Property(x => x.Branch).HasMaxLength(128).IsRequired();
