@@ -104,6 +104,7 @@ public static class UpstreamHttpClientFactory
             // Redirects are followed manually in SendWithSafeRedirectsAsync so every hop is re-validated.
             AllowAutoRedirect = false,
             UseCookies = false,
+            UseProxy = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             // Disabled so SHA-256 verification and bounded streaming always inspect exact wire bytes.
             AutomaticDecompression = DecompressionMethods.None,
@@ -165,18 +166,25 @@ public static class UpstreamHttpClientFactory
         CancellationToken cancellationToken)
     {
         var currentUri = await ValidateOutboundUriAsync(initialUri.AbsoluteUri, options, cancellationToken);
+        var currentMethod = method;
         var maxRedirects = Math.Clamp(options.Upstream.MaxRedirects, 0, 10);
 
         for (var hop = 0; hop <= maxRedirects; hop++)
         {
-            using var request = new HttpRequestMessage(method, currentUri);
+            using var request = new HttpRequestMessage(currentMethod, currentUri);
             configureRequest?.Invoke(request);
+
+            // Clear request body when a redirect downgraded the method to GET (e.g., 301/302/303).
+            if (currentMethod == HttpMethod.Get && method != HttpMethod.Get)
+                request.Content = null;
 
             // Never leak credentials across origin boundaries (scheme, host, or port).
             if (!IsSameOrigin(currentUri, initialUri))
             {
                 request.Headers.Authorization = null;
                 request.Headers.Remove("PRIVATE-TOKEN");
+                request.Headers.Remove("X-Api-Key");
+                request.Headers.Remove("X-Gitlab-Token");
             }
 
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -184,11 +192,11 @@ public static class UpstreamHttpClientFactory
                 return (response, currentUri);
 
             var location = response.Headers.Location;
-            var statusCode = (int)response.StatusCode;
+            var statusCode = response.StatusCode;
             response.Dispose();
 
             if (location is null)
-                throw new InvalidOperationException($"Upstream returned HTTP {statusCode} without a Location header.");
+                throw new InvalidOperationException($"Upstream returned HTTP {(int)statusCode} without a Location header.");
 
             if (hop == maxRedirects)
             {
@@ -202,6 +210,14 @@ public static class UpstreamHttpClientFactory
             {
                 throw new InvalidOperationException(
                     "Upstream HTTPS-to-HTTP downgrade redirect is blocked by security policy.");
+            }
+
+            if (statusCode == HttpStatusCode.SeeOther ||
+                (currentMethod != HttpMethod.Head &&
+                 currentMethod != HttpMethod.Get &&
+                 statusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found))
+            {
+                currentMethod = HttpMethod.Get;
             }
 
             currentUri = await ValidateOutboundUriAsync(nextUri.AbsoluteUri, options, cancellationToken);
@@ -225,7 +241,7 @@ public static class UpstreamHttpClientFactory
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
         await using var target = new FileStream(
             destinationPath,
-            FileMode.Create,
+            FileMode.CreateNew,
             FileAccess.Write,
             FileShare.None,
             81_920,
@@ -293,7 +309,11 @@ public static class UpstreamHttpClientFactory
             ms.Write(buffer, 0, read);
         }
 
-        return System.Text.Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        var span = ms.GetBuffer().AsSpan(0, (int)ms.Length);
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            span = span[3..];
+
+        return System.Text.Encoding.UTF8.GetString(span);
     }
 
     public static string CreatePrivateTempDirectory(string prefix)

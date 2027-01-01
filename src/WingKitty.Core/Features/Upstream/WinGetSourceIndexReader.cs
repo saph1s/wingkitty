@@ -18,6 +18,18 @@ public static partial class WinGetSourceIndexReader
     private const string IndexDbEntryPath = "Public/index.db";
     private const int MaxMsixEntries = 512;
     private const int MaxPackages = 250_000;
+    private const int MaxManifestRows = 1_000_000;
+    private const int MaxMappedRows = 2_000_000;
+    private const int MaxVersionsPerPackage = 256;
+    private const int MaxTagsPerPackage = 64;
+    private const int MaxCommandsPerPackage = 64;
+    private const int MaxPackageIdLength = 128;
+    private const int MaxNameLength = 256;
+    private const int MaxPublisherLength = 256;
+    private const int MaxMonikerLength = 256;
+    private const int MaxVersionLength = 128;
+    private const int MaxTagLength = 64;
+    private const int MaxCommandLength = 64;
     private const int QueryTimeoutSeconds = 30;
 
     public static async Task ExtractIndexDbFromMsixAsync(
@@ -63,9 +75,10 @@ public static partial class WinGetSourceIndexReader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(indexDbPath);
 
+        var indexUri = new Uri(Path.GetFullPath(indexDbPath)).AbsoluteUri + "?mode=ro&immutable=1";
         var connectionString = new SqliteConnectionStringBuilder
         {
-            DataSource = indexDbPath,
+            DataSource = indexUri,
             Mode = SqliteOpenMode.ReadOnly,
             Pooling = false,
             DefaultTimeout = QueryTimeoutSeconds,
@@ -78,6 +91,8 @@ public static partial class WinGetSourceIndexReader
         await ExecutePragmaAsync(connection, "PRAGMA trusted_schema = OFF;", cancellationToken);
         await ExecutePragmaAsync(connection, "PRAGMA cell_size_check = ON;", cancellationToken);
         await ExecutePragmaAsync(connection, "PRAGMA query_only = ON;", cancellationToken);
+        await ExecutePragmaAsync(connection, "PRAGMA cache_size = -16384;", cancellationToken);
+        await ExecutePragmaAsync(connection, "PRAGMA hard_heap_limit = 268435456;", cancellationToken);
 
         var realTables = await LoadRealBaseTableNamesAsync(connection, cancellationToken);
         if (realTables.Contains("packages"))
@@ -122,9 +137,12 @@ public static partial class WinGetSourceIndexReader
             if (reader.IsDBNull(0))
                 continue;
 
-            var name = reader.GetString(0);
-            var sql = reader.IsDBNull(1) ? null : reader.GetString(1);
-            if (sql is not null && VirtualTableDdlRegex().IsMatch(sql))
+            var name = reader.IsDBNull(0) ? null : TryReadString(reader, 0);
+            if (string.IsNullOrEmpty(name))
+                continue;
+
+            var sql = reader.IsDBNull(1) ? null : TryReadString(reader, 1);
+            if (sql is not null && IsVirtualTableDdl(sql))
                 continue;
 
             tables.Add(name);
@@ -133,8 +151,45 @@ public static partial class WinGetSourceIndexReader
         return tables;
     }
 
+    internal static bool IsVirtualTableDdl(string sql) =>
+        VirtualTableDdlRegex().IsMatch(StripSqlComments(sql));
+
+    private static string StripSqlComments(string sql)
+    {
+        var sb = new System.Text.StringBuilder(sql.Length);
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            {
+                sb.Append(' ');
+                i += 2;
+                while (i < sql.Length && sql[i] is not ('\r' or '\n'))
+                    i++;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                sb.Append(' ');
+                i += 2;
+                while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
+                    i++;
+                if (i + 1 < sql.Length)
+                    i++;
+                else
+                    break;
+                continue;
+            }
+
+            sb.Append(c);
+        }
+
+        return sb.ToString();
+    }
+
     [System.Text.RegularExpressions.GeneratedRegex(
-        @"(?s)^\s*(?:(?:--[^\r\n]*\r?\n|/\*.*?\*/)\s*)*CREATE\s+VIRTUAL\s+TABLE\b",
+        @"^\s*CREATE\s+VIRTUAL\s+TABLE\b",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase |
         System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
     private static partial System.Text.RegularExpressions.Regex VirtualTableDdlRegex();
@@ -153,8 +208,9 @@ public static partial class WinGetSourceIndexReader
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            if (!reader.IsDBNull(1))
-                cols.Add(reader.GetString(1));
+            var colName = TryReadString(reader, 1);
+            if (!string.IsNullOrEmpty(colName))
+                cols.Add(colName);
         }
 
         return cols;
@@ -165,14 +221,47 @@ public static partial class WinGetSourceIndexReader
         HashSet<string> realTables,
         CancellationToken cancellationToken)
     {
-        var hasMonikers = realTables.Contains("monikers");
-        var hasPublishersMap = realTables.Contains("norm_publishers_map") && realTables.Contains("norm_publishers");
-        var hasTagsMap = realTables.Contains("tags_map") && realTables.Contains("tags");
-        var hasCommandsMap = realTables.Contains("commands_map") && realTables.Contains("commands");
+        var manifestCols = await LoadTableColumnsAsync(connection, "manifest", cancellationToken);
+        var idCols = await LoadTableColumnsAsync(connection, "ids", cancellationToken);
+        var nameCols = await LoadTableColumnsAsync(connection, "names", cancellationToken);
+        var versionCols = await LoadTableColumnsAsync(connection, "versions", cancellationToken);
+
+        if (!manifestCols.Contains("id") || !manifestCols.Contains("name") || !manifestCols.Contains("version") ||
+            !idCols.Contains("id") || !nameCols.Contains("name") || !versionCols.Contains("version"))
+        {
+            throw new InvalidOperationException(
+                "Unsupported WinGet v1 index.db: required columns missing from manifest/ids/names/versions tables.");
+        }
+
+        var hasMonikers = realTables.Contains("monikers") &&
+                          manifestCols.Contains("moniker") &&
+                          (await LoadTableColumnsAsync(connection, "monikers", cancellationToken)).Contains("moniker");
+
+        var hasPublishersMap = realTables.Contains("norm_publishers_map") &&
+                               realTables.Contains("norm_publishers") &&
+                               (await LoadTableColumnsAsync(connection, "norm_publishers_map", cancellationToken))
+                                   is var pubMapCols &&
+                               pubMapCols.Contains("manifest") && pubMapCols.Contains("norm_publisher") &&
+                               (await LoadTableColumnsAsync(connection, "norm_publishers", cancellationToken))
+                                   .Contains("norm_publisher");
+
+        var hasTagsMap = realTables.Contains("tags_map") &&
+                         realTables.Contains("tags") &&
+                         (await LoadTableColumnsAsync(connection, "tags_map", cancellationToken)) is var tagMapCols &&
+                         tagMapCols.Contains("manifest") && tagMapCols.Contains("tag") &&
+                         (await LoadTableColumnsAsync(connection, "tags", cancellationToken)).Contains("tag");
+
+        var hasCommandsMap = realTables.Contains("commands_map") &&
+                             realTables.Contains("commands") &&
+                             (await LoadTableColumnsAsync(connection, "commands_map", cancellationToken))
+                                 is var cmdMapCols &&
+                             cmdMapCols.Contains("manifest") && cmdMapCols.Contains("command") &&
+                             (await LoadTableColumnsAsync(connection, "commands", cancellationToken)).Contains("command");
 
         var builders = new Dictionary<string, PackageRecordBuilder>(StringComparer.OrdinalIgnoreCase);
         var manifestToPackageId = new Dictionary<long, string>();
         var manifestToVersion = new Dictionary<long, string>();
+        var manifestRows = 0;
 
         await using (var cmd = connection.CreateCommand())
         {
@@ -197,17 +286,19 @@ public static partial class WinGetSourceIndexReader
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (reader.IsDBNull(0) || reader.IsDBNull(1))
+                if (++manifestRows > MaxManifestRows)
+                    throw new InvalidOperationException($"Upstream index exceeds maximum allowed manifest row count ({MaxManifestRows}).");
+
+                if (!TryReadInt64(reader, 0, out var manifestRowId))
                     continue;
 
-                var manifestRowId = reader.GetInt64(0);
-                var packageId = reader.GetString(1).Trim();
+                var packageId = Truncate(TryReadString(reader, 1), MaxPackageIdLength);
                 if (string.IsNullOrEmpty(packageId))
                     continue;
 
-                var name = reader.IsDBNull(2) ? packageId : reader.GetString(2).Trim();
-                var version = reader.IsDBNull(3) ? null : reader.GetString(3).Trim();
-                var moniker = reader.IsDBNull(4) ? null : reader.GetString(4).Trim();
+                var name = Truncate(TryReadString(reader, 2), MaxNameLength) ?? packageId;
+                var version = Truncate(TryReadString(reader, 3), MaxVersionLength);
+                var moniker = Truncate(TryReadString(reader, 4), MaxMonikerLength);
 
                 if (!builders.TryGetValue(packageId, out var builder))
                 {
@@ -217,7 +308,7 @@ public static partial class WinGetSourceIndexReader
                     builder = new PackageRecordBuilder(
                         packageId,
                         string.IsNullOrEmpty(name) ? packageId : name,
-                        InferPublisherFromIdentifier(packageId),
+                        Truncate(InferPublisherFromIdentifier(packageId), MaxPublisherLength) ?? packageId,
                         string.IsNullOrWhiteSpace(moniker) ? null : moniker,
                         version);
                     builders[packageId] = builder;
@@ -243,7 +334,8 @@ public static partial class WinGetSourceIndexReader
 
                 if (!string.IsNullOrWhiteSpace(version))
                 {
-                    builder.Versions.Add(version);
+                    if (builder.Versions.Count < MaxVersionsPerPackage)
+                        builder.Versions.Add(version);
                     manifestToVersion[manifestRowId] = version;
                 }
 
@@ -262,6 +354,7 @@ public static partial class WinGetSourceIndexReader
                 """,
                 manifestToPackageId,
                 builders,
+                MaxPublisherLength,
                 (ownerId, b, val) =>
                 {
                     // Prefer publisher attached to the latest version row for determinism.
@@ -293,7 +386,12 @@ public static partial class WinGetSourceIndexReader
                 """,
                 manifestToPackageId,
                 builders,
-                (_, b, val) => b.Tags.Add(val),
+                MaxTagLength,
+                (_, b, val) =>
+                {
+                    if (b.Tags.Count < MaxTagsPerPackage)
+                        b.Tags.Add(val);
+                },
                 cancellationToken);
         }
 
@@ -308,7 +406,12 @@ public static partial class WinGetSourceIndexReader
                 """,
                 manifestToPackageId,
                 builders,
-                (_, b, val) => b.Commands.Add(val),
+                MaxCommandLength,
+                (_, b, val) =>
+                {
+                    if (b.Commands.Count < MaxCommandsPerPackage)
+                        b.Commands.Add(val);
+                },
                 cancellationToken);
         }
 
@@ -330,6 +433,7 @@ public static partial class WinGetSourceIndexReader
         var builders = new Dictionary<string, PackageRecordBuilder>(StringComparer.OrdinalIgnoreCase);
         var rowIdToPackageId = new Dictionary<long, string>();
         var packageToRowId = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var packageRows = 0;
 
         await using (var cmd = connection.CreateCommand())
         {
@@ -342,17 +446,19 @@ public static partial class WinGetSourceIndexReader
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (reader.IsDBNull(0) || reader.IsDBNull(1))
+                if (++packageRows > MaxManifestRows)
+                    throw new InvalidOperationException($"Upstream index exceeds maximum allowed package row count ({MaxManifestRows}).");
+
+                if (!TryReadInt64(reader, 0, out var rowId))
                     continue;
 
-                var rowId = reader.GetInt64(0);
-                var packageId = reader.GetString(1).Trim();
+                var packageId = Truncate(TryReadString(reader, 1), MaxPackageIdLength);
                 if (string.IsNullOrEmpty(packageId))
                     continue;
 
-                var name = reader.IsDBNull(2) ? packageId : reader.GetString(2).Trim();
-                var moniker = reader.IsDBNull(3) ? null : reader.GetString(3).Trim();
-                var latestVersion = reader.IsDBNull(4) ? null : reader.GetString(4).Trim();
+                var name = Truncate(TryReadString(reader, 2), MaxNameLength) ?? packageId;
+                var moniker = Truncate(TryReadString(reader, 3), MaxMonikerLength);
+                var latestVersion = Truncate(TryReadString(reader, 4), MaxVersionLength);
 
                 if (!builders.ContainsKey(packageId) && builders.Count >= MaxPackages)
                     throw new InvalidOperationException($"Upstream index exceeds maximum allowed package count ({MaxPackages}).");
@@ -364,7 +470,7 @@ public static partial class WinGetSourceIndexReader
                 var builder = new PackageRecordBuilder(
                     packageId,
                     string.IsNullOrEmpty(name) ? packageId : name,
-                    InferPublisherFromIdentifier(packageId),
+                    Truncate(InferPublisherFromIdentifier(packageId), MaxPublisherLength) ?? packageId,
                     string.IsNullOrWhiteSpace(moniker) ? null : moniker,
                     latestVersion);
 
@@ -380,7 +486,8 @@ public static partial class WinGetSourceIndexReader
         if (realTables.Contains("norm_publishers_map") && realTables.Contains("norm_publishers"))
         {
             var mapCols = await LoadTableColumnsAsync(connection, "norm_publishers_map", cancellationToken);
-            if (mapCols.Contains("package") && mapCols.Contains("norm_publisher"))
+            var pubCols = await LoadTableColumnsAsync(connection, "norm_publishers", cancellationToken);
+            if (mapCols.Contains("package") && mapCols.Contains("norm_publisher") && pubCols.Contains("norm_publisher"))
             {
                 await LoadMappedStringsAsync(
                     connection,
@@ -391,6 +498,7 @@ public static partial class WinGetSourceIndexReader
                     """,
                     rowIdToPackageId,
                     builders,
+                    MaxPublisherLength,
                     (_, b, val) => b.Publisher = val,
                     cancellationToken);
             }
@@ -399,7 +507,8 @@ public static partial class WinGetSourceIndexReader
         if (realTables.Contains("tags_map") && realTables.Contains("tags"))
         {
             var mapCols = await LoadTableColumnsAsync(connection, "tags_map", cancellationToken);
-            if (mapCols.Contains("package") && mapCols.Contains("tag"))
+            var tagCols = await LoadTableColumnsAsync(connection, "tags", cancellationToken);
+            if (mapCols.Contains("package") && mapCols.Contains("tag") && tagCols.Contains("tag"))
             {
                 await LoadMappedStringsAsync(
                     connection,
@@ -410,7 +519,12 @@ public static partial class WinGetSourceIndexReader
                     """,
                     rowIdToPackageId,
                     builders,
-                    (_, b, val) => b.Tags.Add(val),
+                    MaxTagLength,
+                    (_, b, val) =>
+                    {
+                        if (b.Tags.Count < MaxTagsPerPackage)
+                            b.Tags.Add(val);
+                    },
                     cancellationToken);
             }
         }
@@ -418,7 +532,8 @@ public static partial class WinGetSourceIndexReader
         if (realTables.Contains("commands_map") && realTables.Contains("commands"))
         {
             var mapCols = await LoadTableColumnsAsync(connection, "commands_map", cancellationToken);
-            if (mapCols.Contains("package") && mapCols.Contains("command"))
+            var cmdCols = await LoadTableColumnsAsync(connection, "commands", cancellationToken);
+            if (mapCols.Contains("package") && mapCols.Contains("command") && cmdCols.Contains("command"))
             {
                 await LoadMappedStringsAsync(
                     connection,
@@ -429,7 +544,12 @@ public static partial class WinGetSourceIndexReader
                     """,
                     rowIdToPackageId,
                     builders,
-                    (_, b, val) => b.Commands.Add(val),
+                    MaxCommandLength,
+                    (_, b, val) =>
+                    {
+                        if (b.Commands.Count < MaxCommandsPerPackage)
+                            b.Commands.Add(val);
+                    },
                     cancellationToken);
             }
         }
@@ -442,6 +562,7 @@ public static partial class WinGetSourceIndexReader
         string sql,
         Dictionary<long, string> ownerMap,
         Dictionary<string, PackageRecordBuilder> builders,
+        int maxLength,
         Action<long, PackageRecordBuilder, string> apply,
         CancellationToken cancellationToken)
     {
@@ -449,17 +570,20 @@ public static partial class WinGetSourceIndexReader
         cmd.CommandTimeout = QueryTimeoutSeconds;
         cmd.CommandText = sql;
 
+        var mappedRows = 0;
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            if (reader.IsDBNull(0) || reader.IsDBNull(1))
+            if (++mappedRows > MaxMappedRows)
+                throw new InvalidOperationException($"Upstream index exceeds maximum allowed mapped row count ({MaxMappedRows}).");
+
+            if (!TryReadInt64(reader, 0, out var ownerId))
                 continue;
 
-            var ownerId = reader.GetInt64(0);
             if (!ownerMap.TryGetValue(ownerId, out var packageId))
                 continue;
 
-            var value = reader.GetString(1).Trim();
+            var value = Truncate(TryReadString(reader, 1), maxLength);
             if (string.IsNullOrEmpty(value))
                 continue;
 
@@ -472,8 +596,12 @@ public static partial class WinGetSourceIndexReader
         var results = new List<UpstreamIndexRecord>(builders.Count);
         foreach (var builder in builders.Values.OrderBy(b => b.PackageIdentifier, StringComparer.OrdinalIgnoreCase))
         {
+            if (!string.IsNullOrWhiteSpace(builder.LatestVersionSeen))
+                builder.Versions.Add(builder.LatestVersionSeen);
+
             var sortedVersions = builder.Versions
                 .OrderByDescending(v => v, WinGetVersionComparer.Instance)
+                .Take(MaxVersionsPerPackage)
                 .ToArray();
 
             results.Add(new UpstreamIndexRecord(
@@ -483,11 +611,42 @@ public static partial class WinGetSourceIndexReader
                 builder.Moniker,
                 sortedVersions.FirstOrDefault(),
                 sortedVersions,
-                builder.Tags.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToArray(),
-                builder.Commands.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToArray()));
+                builder.Tags.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).Take(MaxTagsPerPackage).ToArray(),
+                builder.Commands.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).Take(MaxCommandsPerPackage)
+                    .ToArray()));
         }
 
         return results;
+    }
+
+    private static string? TryReadString(SqliteDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal))
+            return null;
+
+        return reader.GetFieldType(ordinal) == typeof(string)
+            ? reader.GetString(ordinal).Trim()
+            : null;
+    }
+
+    private static bool TryReadInt64(SqliteDataReader reader, int ordinal, out long value)
+    {
+        if (reader.IsDBNull(ordinal) || reader.GetFieldType(ordinal) != typeof(long))
+        {
+            value = 0;
+            return false;
+        }
+
+        value = reader.GetInt64(ordinal);
+        return true;
+    }
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return value;
+
+        return value.Length <= maxLength ? value : value[..maxLength];
     }
 
     private static string InferPublisherFromIdentifier(string packageIdentifier)

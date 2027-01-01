@@ -18,6 +18,14 @@ public sealed partial class UpstreamSyncService(
     ILogger<UpstreamSyncService> logger)
 {
     private const long SyncAdvisoryLockKey = 7_310_002_001L;
+    private const int MaxSearchQueryLength = 128;
+    private const int MaxVersionsCount = 256;
+    private const int MaxTagsCount = 64;
+    private const int MaxCommandsCount = 64;
+    private const int MaxVersionLength = 128;
+    private const int MaxTagLength = 64;
+    private const int MaxCommandLength = 64;
+    private const int MaxSearchTextLength = 4096;
 
     public async Task<UpstreamSyncStatusDto> GetSyncStatusAsync(CancellationToken cancellationToken = default)
     {
@@ -29,7 +37,7 @@ public sealed partial class UpstreamSyncService(
 
         return new UpstreamSyncStatusDto(
             sourceName,
-            options.Upstream.SourceMsixUrl,
+            UpstreamHttpClientFactory.SanitizeUrlForError(options.Upstream.SourceMsixUrl),
             options.Upstream.Enabled,
             options.Network.AirGap,
             state?.LastAttemptedAt,
@@ -55,7 +63,7 @@ public sealed partial class UpstreamSyncService(
 
         if (!string.IsNullOrWhiteSpace(query))
         {
-            var term = query.Trim().ToLowerInvariant();
+            var term = Truncate(query.Trim(), MaxSearchQueryLength).ToLowerInvariant();
             if (db.Database.IsNpgsql())
             {
                 var pattern = $"%{EscapeLikePattern(term)}%";
@@ -124,6 +132,13 @@ public sealed partial class UpstreamSyncService(
         if (sourceUrl.Length > 1024)
             throw new ArgumentException("Upstream SourceMsixUrl exceeds maximum allowed length of 1024 characters.");
 
+        if (!Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri) ||
+            (sourceUri.Scheme != Uri.UriSchemeHttp && sourceUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException(
+                $"Upstream SourceMsixUrl must be an absolute HTTP or HTTPS URL: '{UpstreamHttpClientFactory.SanitizeUrlForError(sourceUrl)}'.");
+        }
+
         var isRelational = db.Database.IsRelational();
         var connectionOpened = false;
         var lockAcquired = false;
@@ -141,7 +156,7 @@ public sealed partial class UpstreamSyncService(
                 }
             }
 
-            return await SyncIndexCoreAsync(sourceName, sourceUrl, force, options, cancellationToken);
+            return await SyncIndexCoreAsync(sourceName, sourceUrl, sourceUri, force, options, cancellationToken);
         }
         finally
         {
@@ -158,6 +173,7 @@ public sealed partial class UpstreamSyncService(
     private async Task<UpstreamSyncResultDto> SyncIndexCoreAsync(
         string sourceName,
         string sourceUrl,
+        Uri sourceUri,
         bool force,
         WingKittyOptions options,
         CancellationToken cancellationToken)
@@ -167,7 +183,7 @@ public sealed partial class UpstreamSyncService(
             .FirstOrDefaultAsync(s => s.SourceName == sourceName, cancellationToken);
         var previousUrl = state?.SourceUrl;
         var urlChanged = !string.IsNullOrWhiteSpace(previousUrl) &&
-                         !string.Equals(previousUrl, sourceUrl, StringComparison.OrdinalIgnoreCase);
+                         !string.Equals(previousUrl, sourceUrl, StringComparison.Ordinal);
 
         if (state is null)
         {
@@ -194,7 +210,7 @@ public sealed partial class UpstreamSyncService(
             using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
             using var response = await UpstreamHttpClientFactory.SendWithSafeRedirectsAsync(
                 client,
-                new Uri(sourceUrl),
+                sourceUri,
                 options,
                 req =>
                 {
@@ -209,6 +225,12 @@ public sealed partial class UpstreamSyncService(
             {
                 var doneAt = timeProvider.GetUtcNow();
                 state.SourceUrl = sourceUrl;
+                var newEtag = response.Headers.ETag?.ToString();
+                if (!string.IsNullOrWhiteSpace(newEtag))
+                    state.ETag = Truncate(newEtag, 256);
+                var newLastModified = response.Content.Headers.LastModified?.ToString("R");
+                if (!string.IsNullOrWhiteSpace(newLastModified))
+                    state.LastModifiedHeader = Truncate(newLastModified, 128);
                 state.LastSucceededAt = doneAt;
                 state.LastError = null;
                 await db.SaveChangesAsync(cancellationToken);
@@ -237,21 +259,11 @@ public sealed partial class UpstreamSyncService(
                 lastModified = lastModified[..128];
 
             var completedAt = timeProvider.GetUtcNow();
-            await ReplaceCatalogSnapshotAsync(sourceName, records, completedAt, cancellationToken);
+            var packageCount = await ReplaceCatalogSnapshotAndStateAsync(
+                state, sourceName, sourceUrl, etag, lastModified, records, completedAt, cancellationToken);
 
-            db.ChangeTracker.Clear();
-            var refreshedState = await db.UpstreamSyncStates
-                .FirstAsync(s => s.SourceName == sourceName, cancellationToken);
-            refreshedState.SourceUrl = sourceUrl;
-            refreshedState.ETag = etag;
-            refreshedState.LastModifiedHeader = lastModified;
-            refreshedState.LastSucceededAt = completedAt;
-            refreshedState.PackageCount = records.Count;
-            refreshedState.LastError = null;
-            await db.SaveChangesAsync(cancellationToken);
-
-            LogIndexSynced(logger, sourceName, records.Count);
-            return new UpstreamSyncResultDto(false, records.Count, completedAt, etag);
+            LogIndexSynced(logger, sourceName, packageCount);
+            return new UpstreamSyncResultDto(false, packageCount, completedAt, etag);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -272,8 +284,12 @@ public sealed partial class UpstreamSyncService(
         }
     }
 
-    private async Task ReplaceCatalogSnapshotAsync(
+    private async Task<int> ReplaceCatalogSnapshotAndStateAsync(
+        UpstreamSyncState state,
         string sourceName,
+        string sourceUrl,
+        string? etag,
+        string? lastModified,
         IReadOnlyList<UpstreamIndexRecord> records,
         DateTimeOffset syncedAt,
         CancellationToken cancellationToken)
@@ -303,11 +319,28 @@ public sealed partial class UpstreamSyncService(
             var moniker = string.IsNullOrWhiteSpace(record.Moniker) ? null : Truncate(record.Moniker.Trim(), 128);
             var latestVersion = string.IsNullOrWhiteSpace(record.LatestVersion)
                 ? null
-                : Truncate(record.LatestVersion.Trim(), 128);
-            var versions = record.Versions.ToArray();
-            var tags = record.Tags.Select(t => t.Trim().ToLowerInvariant()).Where(t => t.Length > 0).ToArray();
-            var commands = record.Commands.Select(c => c.Trim().ToLowerInvariant()).Where(c => c.Length > 0).ToArray();
-            var searchText = BuildSearchText(packageId, name, publisher, moniker, tags, commands);
+                : Truncate(record.LatestVersion.Trim(), MaxVersionLength);
+            var versions = record.Versions
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Select(v => Truncate(v.Trim(), MaxVersionLength))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(MaxVersionsCount)
+                .ToArray();
+            var tags = record.Tags
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => Truncate(t.Trim().ToLowerInvariant(), MaxTagLength))
+                .Distinct(StringComparer.Ordinal)
+                .Take(MaxTagsCount)
+                .ToArray();
+            var commands = record.Commands
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => Truncate(c.Trim().ToLowerInvariant(), MaxCommandLength))
+                .Distinct(StringComparer.Ordinal)
+                .Take(MaxCommandsCount)
+                .ToArray();
+            var searchText = Truncate(
+                BuildSearchText(packageId, name, publisher, moniker, tags, commands),
+                MaxSearchTextLength);
 
             if (existing.TryGetValue(key, out var current))
             {
@@ -347,10 +380,19 @@ public sealed partial class UpstreamSyncService(
         foreach (var stale in existing.Values.Where(e => !seenIds.Contains(e.PackageIdentifier.ToLowerInvariant())))
             db.UpstreamCatalogEntries.Remove(stale);
 
+        state.SourceUrl = sourceUrl;
+        state.ETag = etag;
+        state.LastModifiedHeader = lastModified;
+        state.LastSucceededAt = syncedAt;
+        state.PackageCount = seenIds.Count;
+        state.LastError = null;
+
         await db.SaveChangesAsync(cancellationToken);
 
         if (tx is not null)
             await tx.CommitAsync(cancellationToken);
+
+        return seenIds.Count;
     }
 
     private async Task<bool> TryAcquireSessionLockAsync(CancellationToken cancellationToken)

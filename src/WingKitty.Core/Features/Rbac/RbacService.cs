@@ -115,10 +115,14 @@ public sealed class RbacService(AppDbContext db) : IRbacService
             .Where(b =>
                 (b.UserId == userId || (b.GroupId != null && user.GroupIds.Contains(b.GroupId.Value))) &&
                 (b.ScopeType == RoleScopeType.Global || b.FeedId == feedId))
-            .Select(b => b.Role.Permissions)
+            .Select(b => new { b.ScopeType, b.PackagePrefix, b.Role.Permissions })
             .ToListAsync(cancellationToken);
 
-        return bindings.Any(perms => perms.Contains(permission, StringComparer.Ordinal));
+        return bindings.Any(b =>
+            (b.ScopeType == RoleScopeType.Global ||
+             b.ScopeType == RoleScopeType.Feed ||
+             (b.ScopeType == RoleScopeType.PackagePrefix && !string.IsNullOrWhiteSpace(b.PackagePrefix))) &&
+            b.Permissions.Contains(permission, StringComparer.Ordinal));
     }
 
     public async Task<bool> HasPermissionAnywhereAsync(
@@ -139,10 +143,15 @@ public sealed class RbacService(AppDbContext db) : IRbacService
             .Where(b =>
                 (b.UserId == userId || (b.GroupId != null && groupIds.Contains(b.GroupId.Value))) &&
                 (!isSystem || b.ScopeType == RoleScopeType.Global))
-            .Select(b => b.Role.Permissions)
+            .Select(b => new { b.ScopeType, b.FeedId, b.PackagePrefix, b.Role.Permissions })
             .ToListAsync(cancellationToken);
 
-        return bindings.Any(perms => perms.Contains(permission, StringComparer.Ordinal));
+        return bindings.Any(b =>
+            (b.ScopeType == RoleScopeType.Global ||
+             (b.FeedId.HasValue &&
+              (b.ScopeType == RoleScopeType.Feed ||
+               (b.ScopeType == RoleScopeType.PackagePrefix && !string.IsNullOrWhiteSpace(b.PackagePrefix))))) &&
+            b.Permissions.Contains(permission, StringComparer.Ordinal));
     }
 
     private static readonly string[] UnpublishedCatalogPermissions =
@@ -399,9 +408,6 @@ public sealed class RbacService(AppDbContext db) : IRbacService
         CancellationToken cancellationToken = default)
     {
         var requested = permissions.Distinct(StringComparer.Ordinal).ToArray();
-        if (requested.Length == 0)
-            return true;
-
         if (requested.Any(p => !Permissions.IsValid(p)))
             return false;
 
@@ -418,6 +424,9 @@ public sealed class RbacService(AppDbContext db) : IRbacService
 
         if (grantor is null)
             return false;
+
+        if (requested.Length == 0)
+            return true;
 
         var grantorBindings = await db.RoleBindings
             .AsNoTracking()
@@ -452,6 +461,12 @@ public sealed class RbacService(AppDbContext db) : IRbacService
         CancellationToken cancellationToken = default)
     {
         if (targetUserId.HasValue == targetGroupId.HasValue)
+            return false;
+
+        var actorActive = await db.Users
+            .AsNoTracking()
+            .AnyAsync(u => u.Id == actorUserId && u.IsActive, cancellationToken);
+        if (!actorActive)
             return false;
 
         List<(RoleScopeType ScopeType, Guid? FeedId, string? PackagePrefix, string[] Permissions)> subjectBindings;
@@ -543,6 +558,7 @@ public sealed class RbacService(AppDbContext db) : IRbacService
             {
                 b.ScopeType,
                 b.FeedId,
+                b.PackagePrefix,
                 b.Role.Permissions,
             })
             .ToListAsync(cancellationToken);
@@ -562,7 +578,10 @@ public sealed class RbacService(AppDbContext db) : IRbacService
 
         foreach (var b in bindings)
         {
-            if (b.FeedId.HasValue && b.Permissions.Contains(Permissions.FeedRead, StringComparer.Ordinal))
+            var validFeedScope = b.ScopeType == RoleScopeType.Feed ||
+                                 (b.ScopeType == RoleScopeType.PackagePrefix &&
+                                  !string.IsNullOrWhiteSpace(b.PackagePrefix));
+            if (validFeedScope && b.FeedId.HasValue && b.Permissions.Contains(Permissions.FeedRead, StringComparer.Ordinal))
                 result.Add(b.FeedId.Value);
         }
 
@@ -591,9 +610,10 @@ public sealed class RbacService(AppDbContext db) : IRbacService
 
     public static bool MatchesPackagePrefix(string packageIdentifier, string? prefix)
     {
-        if (string.IsNullOrWhiteSpace(prefix))
+        if (string.IsNullOrWhiteSpace(packageIdentifier) || string.IsNullOrWhiteSpace(prefix))
             return false;
 
+        var id = packageIdentifier.Trim();
         var trimmed = prefix.Trim();
         if (trimmed == "*")
             return true;
@@ -601,14 +621,14 @@ public sealed class RbacService(AppDbContext db) : IRbacService
         if (trimmed.EndsWith('*'))
         {
             var stem = trimmed[..^1];
-            return packageIdentifier.StartsWith(stem, StringComparison.OrdinalIgnoreCase);
+            return id.StartsWith(stem, StringComparison.OrdinalIgnoreCase);
         }
 
         if (trimmed.EndsWith('.'))
-            return packageIdentifier.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase);
+            return id.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase);
 
-        return string.Equals(packageIdentifier, trimmed, StringComparison.OrdinalIgnoreCase) ||
-               packageIdentifier.StartsWith(trimmed + ".", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(id, trimmed, StringComparison.OrdinalIgnoreCase) ||
+               id.StartsWith(trimmed + ".", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool BindingCoversScope(

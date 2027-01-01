@@ -34,10 +34,11 @@ public sealed class WinGetPkgsManifestFetcher(
         UpstreamHttpClientFactory.EnsureOutboundAllowed(options);
 
         var relativeDir = BuildManifestDirectoryPath(packageIdentifier, version);
-        var apiBase = options.Upstream.ManifestApiBaseUrl.TrimEnd('/');
-        var apiUri = new Uri($"{apiBase}/{EscapePathSegments(relativeDir)}");
-        var rawBase = options.Upstream.ManifestRawBaseUrl.TrimEnd('/');
-        var rawBaseUri = new Uri(rawBase + "/");
+        var apiBaseUri = ParseTrustedBaseUri(
+            options.Upstream.ManifestApiBaseUrl, nameof(options.Upstream.ManifestApiBaseUrl));
+        var apiUri = BuildUriWithPathSegments(apiBaseUri, relativeDir);
+        var rawBaseUri = ParseTrustedBaseUri(
+            options.Upstream.ManifestRawBaseUrl, nameof(options.Upstream.ManifestRawBaseUrl));
 
         using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
         using var dirResponse = await UpstreamHttpClientFactory.SendWithSafeRedirectsAsync(
@@ -83,10 +84,10 @@ public sealed class WinGetPkgsManifestFetcher(
         foreach (var entry in yamlEntries)
         {
             var safeFileName = ValidateSingleSegment(entry.Name, "manifestFileName");
-            var fallbackUrl = $"{rawBase}/{EscapePathSegments($"{relativeDir}/{safeFileName}")}";
-            var fileUri = ResolveSafeDownloadUri(entry.DownloadUrl, fallbackUrl, apiUri, rawBaseUri);
+            var fallbackUri = BuildUriWithPathSegments(rawBaseUri, $"{relativeDir}/{safeFileName}");
+            var fileUri = ResolveSafeDownloadUri(entry.DownloadUrl, fallbackUri.AbsoluteUri, apiBaseUri, rawBaseUri);
 
-            var attachAuth = UpstreamHttpClientFactory.IsSameOrigin(fileUri, apiUri) ||
+            var attachAuth = UpstreamHttpClientFactory.IsSameOrigin(fileUri, apiBaseUri) ||
                              UpstreamHttpClientFactory.IsSameOrigin(fileUri, rawBaseUri);
 
             using var fileResponse = await UpstreamHttpClientFactory.SendWithSafeRedirectsAsync(
@@ -121,16 +122,90 @@ public sealed class WinGetPkgsManifestFetcher(
         Uri trustedRawOrigin)
     {
         if (!string.IsNullOrWhiteSpace(candidateDownloadUrl) &&
+            !HasRawTraversalSegment(candidateDownloadUrl) &&
             Uri.TryCreate(candidateDownloadUrl, UriKind.Absolute, out var candidate) &&
             string.IsNullOrEmpty(candidate.UserInfo) &&
             (candidate.Scheme == Uri.UriSchemeHttps || candidate.Scheme == Uri.UriSchemeHttp) &&
-            (UpstreamHttpClientFactory.IsSameOrigin(candidate, trustedRawOrigin) ||
-             UpstreamHttpClientFactory.IsSameOrigin(candidate, trustedApiOrigin)))
+            (IsUnderTrustedOriginAndPath(candidate, trustedRawOrigin) ||
+             IsUnderTrustedOriginAndPath(candidate, trustedApiOrigin)))
         {
             return candidate;
         }
 
         return new Uri(fallbackUrl);
+    }
+
+    private static bool HasRawTraversalSegment(string url)
+    {
+        var schemeEnd = url.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+            return true;
+
+        var pathStart = url.IndexOf('/', schemeEnd + 3);
+        if (pathStart < 0)
+            return false;
+
+        var queryOrFrag = url.IndexOfAny(['?', '#'], pathStart);
+        var rawPath = queryOrFrag >= 0 ? url[pathStart..queryOrFrag] : url[pathStart..];
+
+        foreach (var segment in rawPath.Split('/'))
+        {
+            if (segment is "." or "..")
+                return true;
+
+            var unescaped = Uri.UnescapeDataString(segment);
+            if (unescaped is "." or ".." || unescaped.Contains('/') || unescaped.Contains('\\'))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsUnderTrustedOriginAndPath(Uri candidate, Uri trustedBase)
+    {
+        if (!UpstreamHttpClientFactory.IsSameOrigin(candidate, trustedBase))
+            return false;
+
+        var basePath = trustedBase.AbsolutePath.TrimEnd('/') + "/";
+        if (!candidate.AbsolutePath.StartsWith(basePath, StringComparison.Ordinal))
+            return false;
+
+        foreach (var segment in candidate.AbsolutePath.Split('/'))
+        {
+            if (segment is "." or "..")
+                return false;
+
+            var unescaped = Uri.UnescapeDataString(segment);
+            if (unescaped is "." or ".." || unescaped.Contains('/') || unescaped.Contains('\\'))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static Uri ParseTrustedBaseUri(string rawBaseUrl, string configName)
+    {
+        if (!Uri.TryCreate(rawBaseUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException($"Invalid upstream configuration URL '{configName}'.");
+        }
+
+        var builder = new UriBuilder(uri);
+        if (!builder.Path.EndsWith('/'))
+            builder.Path += '/';
+        return builder.Uri;
+    }
+
+    private static Uri BuildUriWithPathSegments(Uri baseUri, string relativePath)
+    {
+        var builder = new UriBuilder(baseUri);
+        var existingPath = builder.Path.TrimEnd('/');
+        var escapedRelative = EscapePathSegments(relativePath).TrimStart('/');
+        builder.Path = string.IsNullOrEmpty(existingPath)
+            ? "/" + escapedRelative
+            : $"{existingPath}/{escapedRelative}";
+        return builder.Uri;
     }
 
     private static string[] ValidatePathSegments(string raw, string paramName, bool splitOnDot)
@@ -191,8 +266,15 @@ public sealed class WinGetPkgsManifestFetcher(
             var entries = new List<GitHubContentEntry>();
             foreach (var item in doc.RootElement.EnumerateArray())
             {
-                var type = item.TryGetProperty("type", out var t) ? t.GetString() : null;
-                var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var type = item.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                    ? t.GetString()
+                    : null;
+                var name = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
+                    ? n.GetString()
+                    : null;
                 var downloadUrl = item.TryGetProperty("download_url", out var d) && d.ValueKind == JsonValueKind.String
                     ? d.GetString()
                     : null;

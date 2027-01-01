@@ -33,6 +33,7 @@ public sealed class UpstreamEndpoints : IEndpointModule
         upstream.MapGet("/search", SearchAsync)
             .WithName("SearchUpstreamCatalog")
             .Produces<UpstreamPackagePageDto>(StatusCodes.Status200OK)
+            .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
             .Produces<ApiErrorResponse>(StatusCodes.Status403Forbidden);
 
@@ -86,6 +87,9 @@ public sealed class UpstreamEndpoints : IEndpointModule
         var denied = await RequireUpstreamBrowsePermissionAsync(httpContext, rbac, ct);
         if (denied is not null)
             return denied;
+
+        if (q is { Length: > 128 })
+            return ApiErrorResults.BadRequest("Search query 'q' must not exceed 128 characters.", httpContext);
 
         return Results.Ok(await syncService.SearchAsync(q, page ?? 1, pageSize ?? 25, ct));
     }
@@ -143,6 +147,9 @@ public sealed class UpstreamEndpoints : IEndpointModule
         UpstreamMirrorService mirrorService,
         CancellationToken ct)
     {
+        if (!httpContext.User.GetUserId().HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
         var feed = await feedService.FindBySlugAsync(feedSlug, ct);
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);

@@ -341,6 +341,209 @@ public sealed class UpstreamMirrorTests : IDisposable
             WinGetSourceIndexReader.ReadPackagesAsync(dbPath, TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData("CREATE/**/VIRTUAL/**/TABLE packages USING fts5(id, name);")]
+    [InlineData("/*lead*/CREATE--line\nVIRTUAL/*mid*/TABLE packages USING fts5(id, name);")]
+    [InlineData("CREATE TABLE packages (id TEXT, name TEXT); -- VIRTUAL")]
+    public void IsVirtualTableDdl_HandlesSqlCommentBypassVariants(string sql)
+    {
+        var expected = !sql.StartsWith("CREATE TABLE ", StringComparison.Ordinal);
+        Assert.Equal(expected, WinGetSourceIndexReader.IsVirtualTableDdl(sql));
+    }
+
+    [Fact]
+    public async Task ReadPackagesAsync_RejectsVirtualTableWithInlineCommentBypass()
+    {
+        var dbPath = Path.Combine(_tempDir, "virtual-table-comment.db");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        {
+            await conn.OpenAsync(TestContext.Current.CancellationToken);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE/**/VIRTUAL/**/TABLE packages USING fts5(id, name, moniker, latest_version);";
+            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            WinGetSourceIndexReader.ReadPackagesAsync(dbPath, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task ReadPackagesAsync_RejectsV1SchemaMissingRequiredColumns()
+    {
+        var dbPath = Path.Combine(_tempDir, "bad-v1.db");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        {
+            await conn.OpenAsync(TestContext.Current.CancellationToken);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                              CREATE TABLE ids (rowid INTEGER PRIMARY KEY, wrong_id TEXT);
+                              CREATE TABLE names (rowid INTEGER PRIMARY KEY, name TEXT);
+                              CREATE TABLE versions (rowid INTEGER PRIMARY KEY, version TEXT);
+                              CREATE TABLE manifest (rowid INTEGER PRIMARY KEY, id INTEGER, name INTEGER, version INTEGER);
+                              """;
+            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            WinGetSourceIndexReader.ReadPackagesAsync(dbPath, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task ReadPackagesAsync_GuardsAgainstNonStringColumnValues()
+    {
+        var dbPath = Path.Combine(_tempDir, "non-string-v2.db");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        {
+            await conn.OpenAsync(TestContext.Current.CancellationToken);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                              CREATE TABLE packages (rowid INTEGER PRIMARY KEY, id, name, moniker, latest_version);
+                              INSERT INTO packages VALUES (1, 'Contoso.Mixed', 12345, X'DEADBEEF', '1.0.0');
+                              INSERT INTO packages VALUES (2, 999, 'Ignored', 'ign', '1.0.0');
+                              """;
+            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        var records = await WinGetSourceIndexReader.ReadPackagesAsync(dbPath, TestContext.Current.CancellationToken);
+        Assert.Single(records);
+        Assert.Equal("Contoso.Mixed", records[0].PackageIdentifier);
+        Assert.Equal("Contoso.Mixed", records[0].Name);
+        Assert.Null(records[0].Moniker);
+    }
+
+    [Fact]
+    public void ParseGitHubDirectoryListing_SkipsNonObjectItemsAndWrongValueKinds()
+    {
+        const string json = """
+                            [
+                              null,
+                              42,
+                              "not-an-object",
+                              { "type": 123, "name": "bad-type.yaml" },
+                              { "type": "file", "name": true },
+                              { "type": "file", "name": "ok.yaml", "download_url": 999 },
+                              { "type": "file", "name": "good.yaml", "download_url": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/a/App/1.0/good.yaml" }
+                            ]
+                            """;
+
+        var entries = WinGetPkgsManifestFetcher.ParseGitHubDirectoryListing(json);
+
+        Assert.Equal(3, entries.Count);
+        Assert.Equal("bad-type.yaml", entries[0].Name);
+        Assert.False(entries[0].IsFile);
+        Assert.Equal("ok.yaml", entries[1].Name);
+        Assert.True(entries[1].IsFile);
+        Assert.Null(entries[1].DownloadUrl);
+        Assert.Equal("good.yaml", entries[2].Name);
+        Assert.True(entries[2].IsFile);
+        Assert.NotNull(entries[2].DownloadUrl);
+    }
+
+    [Fact]
+    public void ResolveSafeDownloadUri_RejectsWrongPathPrefixAndTraversal()
+    {
+        var apiOrigin = new Uri("https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/");
+        var rawOrigin = new Uri("https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/");
+        const string fallback = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/a/App/1.0/app.yaml";
+
+        var wrongRepo = WinGetPkgsManifestFetcher.ResolveSafeDownloadUri(
+            "https://raw.githubusercontent.com/other/repo/main/manifests/a/App/1.0/app.yaml",
+            fallback, apiOrigin, rawOrigin);
+        Assert.Equal(fallback, wrongRepo.AbsoluteUri);
+
+        var siblingPrefix = WinGetPkgsManifestFetcher.ResolveSafeDownloadUri(
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests-evil/a/App/1.0/app.yaml",
+            fallback, apiOrigin, rawOrigin);
+        Assert.Equal(fallback, siblingPrefix.AbsoluteUri);
+
+        var encodedTraversal = WinGetPkgsManifestFetcher.ResolveSafeDownloadUri(
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/a/%2e%2e/secret.yaml",
+            fallback, apiOrigin, rawOrigin);
+        Assert.Equal(fallback, encodedTraversal.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task ReadTextBoundedAsync_StripsLeadingUtf8Bom()
+    {
+        var withBom = new byte[] { 0xEF, 0xBB, 0xBF }
+            .Concat(Encoding.UTF8.GetBytes("PackageIdentifier: Contoso.App"))
+            .ToArray();
+
+        using var bomResponse = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(withBom),
+        };
+        var parsed = await UpstreamHttpClientFactory.ReadTextBoundedAsync(
+            bomResponse, 1024, TestContext.Current.CancellationToken);
+        Assert.Equal("PackageIdentifier: Contoso.App", parsed);
+
+        using var plainResponse = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent("plain-text"u8.ToArray()),
+        };
+        Assert.Equal(
+            "plain-text",
+            await UpstreamHttpClientFactory.ReadTextBoundedAsync(
+                plainResponse, 1024, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task SendMethodWithSafeRedirectsAsync_DowngradesPostAndStripsExtraAuthHeaders()
+    {
+        var options = new WingKittyOptions
+        {
+            Upstream = new UpstreamOptions { AllowPrivateNetworkUrls = true, MaxRedirects = 3 },
+        };
+
+        HttpMethod? methodOnHop2 = null;
+        var contentWasNullOnHop2 = false;
+        var hasApiKey = true;
+        var hasGitlabToken = true;
+        var call = 0;
+
+        using var client = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        {
+            call++;
+            if (call == 1)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.SeeOther);
+                redirect.Headers.Location = new Uri("http://127.0.0.1:9999/target");
+                return Task.FromResult(redirect);
+            }
+
+            methodOnHop2 = req.Method;
+            contentWasNullOnHop2 = req.Content is null;
+            hasApiKey = req.Headers.Contains("X-Api-Key");
+            hasGitlabToken = req.Headers.Contains("X-Gitlab-Token");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+
+        await UpstreamHttpClientFactory.SendMethodWithSafeRedirectsAsync(
+            client,
+            HttpMethod.Post,
+            new Uri("http://127.0.0.1:8080/submit"),
+            options,
+            req =>
+            {
+                req.Content = new StringContent("payload");
+                req.Headers.TryAddWithoutValidation("X-Api-Key", "api-secret");
+                req.Headers.TryAddWithoutValidation("X-Gitlab-Token", "gl-secret");
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpMethod.Get, methodOnHop2);
+        Assert.True(contentWasNullOnHop2);
+        Assert.False(hasApiKey);
+        Assert.False(hasGitlabToken);
+    }
+
+    [Fact]
+    public void SanitizeUrlForError_StripsSourceMsixCredentialsAndQuery() =>
+        Assert.Equal(
+            "https://mirror.example.com/cache/source.msix",
+            UpstreamHttpClientFactory.SanitizeUrlForError(
+                "https://user:pass@mirror.example.com/cache/source.msix?sv=2025&sig=secret"));
+
     private static async Task CreateV1TestDbAsync(string dbPath)
     {
         var ct = TestContext.Current.CancellationToken;

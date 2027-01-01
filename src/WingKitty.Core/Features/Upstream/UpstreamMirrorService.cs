@@ -22,6 +22,8 @@ public sealed class UpstreamMirrorService(
     BlobRegistryService blobRegistry,
     IOptions<WingKittyOptions> optionsAccessor)
 {
+    private const int MaxRehostInstallersPerVersion = 16;
+
     public async Task<MirrorImportResultDto> ImportAsync(
         Feed feed,
         MirrorImportCommand command,
@@ -38,8 +40,8 @@ public sealed class UpstreamMirrorService(
         var options = optionsAccessor.Value;
         UpstreamHttpClientFactory.EnsureOutboundAllowed(options);
 
-        var packageId = command.PackageIdentifier.Trim();
-        var targetVersion = await ResolveTargetVersionAsync(packageId, command.Version, cancellationToken);
+        var (packageId, targetVersion) = await ResolveTargetVersionAsync(
+            command.PackageIdentifier.Trim(), command.Version, cancellationToken);
         var yamlFiles = await manifestFetcher.FetchManifestFilesAsync(packageId, targetVersion, cancellationToken);
         var parsed = WinGetYamlManifestParser.Parse(yamlFiles);
 
@@ -86,13 +88,33 @@ public sealed class UpstreamMirrorService(
                 ? CorporateOverlayEngine.FilterInstallerIndices(sourceInstallers, overlay)
                 : Enumerable.Range(0, sourceInstallers.Count).ToList();
 
-            foreach (var index in indicesToRehost)
+            var rehostCandidates = indicesToRehost
+                .Where(i => !string.IsNullOrWhiteSpace(sourceInstallers[i].InstallerUrl))
+                .ToList();
+            if (rehostCandidates.Count > MaxRehostInstallersPerVersion)
+            {
+                throw new InvalidOperationException(
+                    $"Upstream version '{packageId}@{targetVersion}' requires re-hosting {rehostCandidates.Count} installers (limit {MaxRehostInstallersPerVersion}).");
+            }
+
+            var maxTotalBytes = options.Upstream.MaxRehostFileBytes > long.MaxValue / 2
+                ? long.MaxValue
+                : options.Upstream.MaxRehostFileBytes * 2;
+            long totalRehostedBytes = 0;
+
+            foreach (var index in rehostCandidates)
             {
                 var inst = sourceInstallers[index];
-                if (string.IsNullOrWhiteSpace(inst.InstallerUrl))
-                    continue;
+                var remainingBytes = maxTotalBytes - totalRehostedBytes;
+                if (remainingBytes <= 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Total re-hosted installer size for '{packageId}@{targetVersion}' exceeded the aggregate limit of {maxTotalBytes} bytes.");
+                }
 
-                var blobSha = await RehostInstallerAsync(feed.Id, inst, options, cancellationToken);
+                var (blobSha, sizeBytes) = await RehostInstallerWithBudgetAsync(
+                    feed.Id, inst, options, remainingBytes, cancellationToken);
+                totalRehostedBytes += sizeBytes;
                 blobBindings[index] = blobSha;
                 rehostedCount++;
             }
@@ -125,6 +147,18 @@ public sealed class UpstreamMirrorService(
         WingKittyOptions options,
         CancellationToken cancellationToken)
     {
+        var (sha256, _) = await RehostInstallerWithBudgetAsync(
+            feedId, installer, options, options.Upstream.MaxRehostFileBytes, cancellationToken);
+        return sha256;
+    }
+
+    private async Task<(string Sha256, long SizeBytes)> RehostInstallerWithBudgetAsync(
+        Guid feedId,
+        InstallerManifest installer,
+        WingKittyOptions options,
+        long remainingBytes,
+        CancellationToken cancellationToken)
+    {
         var safeUrl = UpstreamHttpClientFactory.SanitizeUrlForError(installer.InstallerUrl ?? string.Empty);
         var expectedSha256 = installer.InstallerSha256?.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(expectedSha256) || !BlobStorageKey.IsValidSha256(expectedSha256))
@@ -137,15 +171,24 @@ public sealed class UpstreamMirrorService(
         var uri = await UpstreamHttpClientFactory.ValidateOutboundUriAsync(
             installer.InstallerUrl!, options, cancellationToken);
 
-        var existing = await db.Blobs
+        // Only reuse CAS blobs already associated with this feed to avoid binding another private feed's blob by hash.
+        var existing = await db.FeedBlobs
             .AsNoTracking()
-            .FirstOrDefaultAsync(b => b.Sha256 == expectedSha256, cancellationToken);
+            .Where(fb => fb.FeedId == feedId && fb.BlobSha256 == expectedSha256)
+            .Select(fb => fb.Blob)
+            .FirstOrDefaultAsync(cancellationToken);
         if (existing is not null && await blobStore.ExistsAsync(existing.StorageKey, cancellationToken))
         {
-            await blobRegistry.AssociateWithFeedAsync(feedId, existing.Sha256, cancellationToken);
-            return existing.Sha256;
+            if (existing.SizeBytes > remainingBytes)
+            {
+                throw new InvalidOperationException(
+                    $"Total re-hosted installer size for '{safeUrl}' exceeded the aggregate limit.");
+            }
+
+            return (existing.Sha256, existing.SizeBytes);
         }
 
+        var effectiveMaxBytes = Math.Min(options.Upstream.MaxRehostFileBytes, remainingBytes);
         var tempDir = UpstreamHttpClientFactory.CreatePrivateTempDirectory("wk-rehost");
         var tempFile = Path.Combine(tempDir, "installer.bin");
 
@@ -162,7 +205,7 @@ public sealed class UpstreamMirrorService(
             }
 
             var downloaded = await UpstreamHttpClientFactory.DownloadToFileBoundedAsync(
-                response, tempFile, options.Upstream.MaxRehostFileBytes, cancellationToken);
+                response, tempFile, effectiveMaxBytes, cancellationToken);
 
             if (!string.Equals(downloaded.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
@@ -189,7 +232,7 @@ public sealed class UpstreamMirrorService(
                 cancellationToken: cancellationToken);
             await blobRegistry.AssociateWithFeedAsync(feedId, stored.Sha256, cancellationToken);
 
-            return stored.Sha256;
+            return (stored.Sha256, downloaded.SizeBytes);
         }
         finally
         {
@@ -197,17 +240,21 @@ public sealed class UpstreamMirrorService(
         }
     }
 
-    private async Task<string> ResolveTargetVersionAsync(
+    private async Task<(string PackageIdentifier, string Version)> ResolveTargetVersionAsync(
         string packageIdentifier,
         string? requestedVersion,
         CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(requestedVersion))
-            return requestedVersion.Trim();
-
         var cached = await syncService.GetPackageAsync(packageIdentifier, cancellationToken);
+        var canonicalId = !string.IsNullOrWhiteSpace(cached?.PackageIdentifier)
+            ? cached.PackageIdentifier
+            : packageIdentifier;
+
+        if (!string.IsNullOrWhiteSpace(requestedVersion))
+            return (canonicalId, requestedVersion.Trim());
+
         if (!string.IsNullOrWhiteSpace(cached?.LatestVersion))
-            return cached.LatestVersion;
+            return (canonicalId, cached.LatestVersion);
 
         throw new ArgumentException(
             $"Version is required because '{packageIdentifier}' is not yet present in the synced upstream index.");
