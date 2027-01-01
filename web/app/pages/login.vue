@@ -37,13 +37,20 @@ async function handleSubmit() {
   errorMsg.value = null;
   try {
     const res = auth.setupRequired
-      ? await auth.setupInitialAdmin({
-          username: username.value.trim(),
-          password: password.value,
-          email: email.value.trim() || null,
-          displayName: displayName.value.trim() || null,
-        })
-      : await auth.loginLocal(username.value.trim(), password.value);
+      ? await auth.setupInitialAdmin(
+          {
+            username: username.value.trim(),
+            password: password.value,
+            email: email.value.trim() || null,
+            displayName: displayName.value.trim() || null,
+          },
+          t("auth.setupFailed"),
+        )
+      : await auth.loginLocal(
+          username.value.trim(),
+          password.value,
+          t("auth.invalidCredentials"),
+        );
 
     if (!res.ok) {
       errorMsg.value = res.error ?? t("auth.authFailed");

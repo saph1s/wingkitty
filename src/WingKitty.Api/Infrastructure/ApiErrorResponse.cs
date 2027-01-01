@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using WingKitty.Core.Features.Auth;
+using WingKitty.Core.Features.Upstream;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
@@ -100,6 +101,7 @@ public sealed partial class WingKittyExceptionHandler(ILogger<WingKittyException
         var (statusCode, code, message) = exception switch
         {
             PayloadTooLargeException ex => (StatusCodes.Status413PayloadTooLarge, "chunk_too_large", ex.Message),
+            UpstreamRequestException ex => (ex.StatusCode, "upstream_error", ex.Message),
             ManifestParseException ex => (StatusCodes.Status400BadRequest, "manifest_invalid", ex.Message),
             ArgumentException ex => (StatusCodes.Status400BadRequest, "validation_error", ex.Message),
             UnauthorizedAccessException ex => (StatusCodes.Status403Forbidden, "forbidden", ex.Message),

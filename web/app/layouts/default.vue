@@ -14,13 +14,20 @@ const { t, locale, setLocale } = useI18n();
 const auth = useAuthStore();
 
 const sidebarFeeds = ref<FeedSummary[]>([]);
+let quickFeedsReqId = 0;
 
 async function loadQuickFeeds() {
+  const reqId = ++quickFeedsReqId;
   try {
-    const { data } = await apiClient.GET("/api/v1/feeds");
-    if (data) sidebarFeeds.value = data;
+    const { data, error } = await apiClient.GET("/api/v1/feeds");
+    if (reqId !== quickFeedsReqId) return;
+    if (error || !data) {
+      sidebarFeeds.value = [];
+      return;
+    }
+    sidebarFeeds.value = data;
   } catch {
-    // Non-blocking: sidebar command palette degrades gracefully when API is offline
+    if (reqId === quickFeedsReqId) sidebarFeeds.value = [];
   }
 }
 
@@ -55,6 +62,14 @@ const navGroups = computed<NavigationMenuItem[][]>(() => {
           : undefined,
     },
   ];
+
+  if (auth.canBrowseUpstream) {
+    registryItems.push({
+      label: t("nav.upstream"),
+      icon: "i-lucide-globe",
+      to: "/upstream",
+    });
+  }
 
   if (auth.isAuthenticated) {
     registryItems.push(
@@ -124,6 +139,15 @@ const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
       to: "/feeds",
     },
   ];
+
+  if (auth.canBrowseUpstream) {
+    navCommands.push({
+      id: "nav-upstream",
+      label: t("nav.upstream"),
+      icon: "i-lucide-globe",
+      to: "/upstream",
+    });
+  }
 
   if (auth.isAuthenticated) {
     navCommands.push(
@@ -211,7 +235,7 @@ const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
 });
 
 function toggleLocale() {
-  setLocale(locale.value === "en" ? "ru" : "en");
+  void setLocale(locale.value === "en" ? "ru" : "en");
 }
 </script>
 
@@ -232,6 +256,7 @@ function toggleLocale() {
       <template #header="{ collapsed }">
         <NuxtLink
           to="/"
+          :aria-label="collapsed ? t('app.name') : undefined"
           class="flex min-w-0 items-center gap-2 text-highlighted"
           :class="collapsed ? 'mx-auto' : 'w-full'"
         >
@@ -270,6 +295,7 @@ function toggleLocale() {
             icon="i-lucide-languages"
             :square="collapsed"
             :title="t('nav.switchLanguage')"
+            :aria-label="t('nav.switchLanguage')"
             @click="toggleLocale"
           >
             <span v-if="!collapsed" class="font-mono">
@@ -305,6 +331,7 @@ function toggleLocale() {
           icon="i-lucide-log-in"
           :square="collapsed"
           :label="collapsed ? undefined : t('nav.signIn')"
+          :aria-label="collapsed ? t('nav.signIn') : undefined"
         />
       </template>
     </UDashboardSidebar>

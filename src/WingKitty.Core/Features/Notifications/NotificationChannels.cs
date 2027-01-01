@@ -44,9 +44,13 @@ internal static partial class NotificationChannelHelpers
     [GeneratedRegex(@"https?://[^\s'""<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlRedactRegex();
 
-    public static Dictionary<string, string> ParseConfig(string configJson) =>
-        JsonSerializer.Deserialize<Dictionary<string, string>>(configJson)
-        ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public static Dictionary<string, string> ParseConfig(string configJson)
+    {
+        var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(configJson);
+        return parsed is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(parsed, StringComparer.OrdinalIgnoreCase);
+    }
 
     public static string RequireField(Dictionary<string, string> cfg, string key)
     {
@@ -229,14 +233,25 @@ internal static partial class NotificationChannelHelpers
             : IsBlockedIpv6(address);
     }
 
+    public static string Truncate(string value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length <= maxLength)
+            return value;
+
+        return value[..maxLength];
+    }
+
     private static bool IsBlockedIpv4(byte[] b) =>
         b[0] is 0 or 10 or 127 or >= 224 ||
         (b[0] == 100 && b[1] is >= 64 and <= 127) ||
         (b[0] == 169 && b[1] == 254) ||
         (b[0] == 172 && b[1] is >= 16 and <= 31) ||
-        (b[0] == 192 && b[1] == 0 && b[2] == 0) ||
+        (b[0] == 192 && b[1] == 0 && b[2] is 0 or 2) ||
+        (b[0] == 192 && b[1] == 88 && b[2] == 99) ||
         (b[0] == 192 && b[1] == 168) ||
-        (b[0] == 198 && b[1] is 18 or 19);
+        (b[0] == 198 && b[1] is 18 or 19) ||
+        (b[0] == 198 && b[1] == 51 && b[2] == 100) ||
+        (b[0] == 203 && b[1] == 0 && b[2] == 113);
 
     private static bool IsBlockedIpv6(IPAddress address)
     {
@@ -244,9 +259,21 @@ internal static partial class NotificationChannelHelpers
             return true;
 
         var v6 = address.GetAddressBytes();
-        // Block NAT64 (64:ff9b::/96), 6to4 (2002::/16), Teredo (2001:0000::/32), multicast (ff00::/8).
-        return v6[0] == 0xFF ||
+        var isAllZeroFirst96 = v6[..12].All(b => b == 0);
+        // IPv4-translated IPv6 (RFC 2765): ::ffff:0:0:0/96
+        var isIpv4Translated = v6[..8].All(b => b == 0) &&
+                               v6[8] == 0xFF && v6[9] == 0xFF &&
+                               v6[10] == 0x00 && v6[11] == 0x00;
+        // Block deprecated IPv4-compatible IPv6 (::/96), IPv4-translated (::ffff:0:0:0/96),
+        // discard-only (100::/64), NAT64 well-known (64:ff9b::/96) & local-use (64:ff9b:1::/48),
+        // documentation (2001:db8::/32), 6to4 (2002::/16), Teredo (2001:0000::/32), and multicast (ff00::/8).
+        return isAllZeroFirst96 ||
+               isIpv4Translated ||
+               v6[0] == 0xFF ||
+               (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0x00 && v6[3] == 0x00 &&
+                v6[4] == 0x00 && v6[5] == 0x00 && v6[6] == 0x00 && v6[7] == 0x00) ||
                (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xFF && v6[3] == 0x9B) ||
+               (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0D && v6[3] == 0xB8) ||
                (v6[0] == 0x20 && v6[1] == 0x02) ||
                (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00);
     }
@@ -333,15 +360,22 @@ public sealed class DiscordNotificationChannel(
     {
         var color = notification.EventType switch
         {
-            NotificationEventTypes.PackageQuarantined or NotificationEventTypes.PackageRejected => 0xDC2626,
-            NotificationEventTypes.PackagePendingApproval => 0xD97706,
+            NotificationEventTypes.PackageQuarantined or NotificationEventTypes.PackageRejected or
+                NotificationEventTypes.PackageHashDrift => 0xDC2626,
+            NotificationEventTypes.PackagePendingApproval or NotificationEventTypes.PackageLinkBroken => 0xD97706,
             NotificationEventTypes.PackagePublished or NotificationEventTypes.PackageApproved or
                 NotificationEventTypes.PackagePromoted => 0x16A34A,
             _ => 0x2563EB,
         };
 
         var fields = (notification.Metadata ?? new Dictionary<string, string>())
-            .Select(kv => new { name = kv.Key, value = kv.Value, inline = true })
+            .Take(25)
+            .Select(kv => new
+            {
+                name = NotificationChannelHelpers.Truncate(kv.Key, 256),
+                value = NotificationChannelHelpers.Truncate(kv.Value, 1024),
+                inline = true,
+            })
             .ToArray();
 
         return JsonSerializer.Serialize(new
@@ -351,8 +385,8 @@ public sealed class DiscordNotificationChannel(
             {
                 new
                 {
-                    title = notification.Title,
-                    description = notification.Message,
+                    title = NotificationChannelHelpers.Truncate(notification.Title, 256),
+                    description = NotificationChannelHelpers.Truncate(notification.Message, 4096),
                     color,
                     timestamp = notification.OccurredAt.ToString("O"),
                     fields,
@@ -396,8 +430,9 @@ public sealed class SlackCompatibleChannel(
     {
         var color = notification.EventType switch
         {
-            NotificationEventTypes.PackageQuarantined or NotificationEventTypes.PackageRejected => "#dc2626",
-            NotificationEventTypes.PackagePendingApproval => "#d97706",
+            NotificationEventTypes.PackageQuarantined or NotificationEventTypes.PackageRejected or
+                NotificationEventTypes.PackageHashDrift => "#dc2626",
+            NotificationEventTypes.PackagePendingApproval or NotificationEventTypes.PackageLinkBroken => "#d97706",
             NotificationEventTypes.PackagePublished or NotificationEventTypes.PackageApproved or
                 NotificationEventTypes.PackagePromoted => "#16a34a",
             _ => "#2563eb",
@@ -479,7 +514,7 @@ public sealed class SmtpNotificationChannel(IOptions<WingKittyOptions> options) 
         // Connect directly to a pre-validated IPAddress to eliminate DNS rebinding (TOCTOU SSRF),
         // while preserving original host for TLS SNI and certificate hostname verification.
         await using var networkStream = await ConnectValidatedStreamAsync(
-            validatedAddresses, port, timeoutCts.Token);
+            validatedAddresses, port, timeoutCts.Token, cancellationToken);
 
         using var smtp = new SmtpClient();
         smtp.Timeout = timeoutMs;
@@ -494,7 +529,8 @@ public sealed class SmtpNotificationChannel(IOptions<WingKittyOptions> options) 
     private static async Task<NetworkStream> ConnectValidatedStreamAsync(
         IPAddress[] addresses,
         int port,
-        CancellationToken cancellationToken)
+        CancellationToken timeoutToken,
+        CancellationToken callerToken)
     {
         Exception? lastException = null;
         foreach (var address in addresses)
@@ -505,15 +541,21 @@ public sealed class SmtpNotificationChannel(IOptions<WingKittyOptions> options) 
             };
             try
             {
-                await socket.ConnectAsync(address, port, cancellationToken);
+                await socket.ConnectAsync(address, port, timeoutToken);
                 return new NetworkStream(socket, ownsSocket: true);
             }
-            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            catch (OperationCanceledException)
             {
                 socket.Dispose();
-                if (cancellationToken.IsCancellationRequested)
+                if (callerToken.IsCancellationRequested)
                     throw;
 
+                throw new TimeoutException(
+                    $"SMTP TCP connection to validated host addresses on port {port} timed out.");
+            }
+            catch (SocketException ex)
+            {
+                socket.Dispose();
                 lastException = ex;
             }
         }

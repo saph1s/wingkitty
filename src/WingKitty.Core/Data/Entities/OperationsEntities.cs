@@ -142,3 +142,54 @@ public sealed class DownloadDailyStat
     public long DownloadCount { get; set; }
     public long BytesTransferred { get; set; }
 }
+
+public sealed class UpstreamCatalogEntry
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public required string SourceName { get; set; }
+    public required string PackageIdentifier { get; set; }
+    public required string Name { get; set; }
+    public required string Publisher { get; set; }
+    public string? Moniker { get; set; }
+    public string? LatestVersion { get; set; }
+    public string[] Versions { get; set; } = [];
+    public string[] Tags { get; set; } = [];
+    public string[] Commands { get; set; } = [];
+    public required string SearchText { get; set; }
+    public DateTimeOffset SyncedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class UpstreamSyncState
+{
+    public required string SourceName { get; set; }
+    public required string SourceUrl { get; set; }
+    public string? ETag { get; set; }
+    public string? LastModifiedHeader { get; set; }
+    public DateTimeOffset? LastAttemptedAt { get; set; }
+    public DateTimeOffset? LastSucceededAt { get; set; }
+    public int PackageCount { get; set; }
+    public string? LastError { get; set; }
+    public DateTimeOffset? LockedUntil { get; set; }
+    public Guid? LockToken { get; set; }
+}
+
+public sealed class GitOpsRepository
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid FeedId { get; set; }
+    public required string Name { get; set; }
+    public UpstreamKind Provider { get; set; } = UpstreamKind.GitHub;
+    public required string RepositoryUrl { get; set; }
+    public required string Branch { get; set; }
+    public required string ManifestsPath { get; set; }
+    public required string EncryptedWebhookSecret { get; set; }
+    public string? EncryptedAccessToken { get; set; }
+    public bool AutoPublish { get; set; }
+    public bool Enabled { get; set; } = true;
+    public string? LastCommitSha { get; set; }
+    public DateTimeOffset? LastSyncedAt { get; set; }
+    public string? LastStatus { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public Feed Feed { get; set; } = null!;
+}

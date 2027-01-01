@@ -6,6 +6,7 @@ using WingKitty.Core.Caching;
 using WingKitty.Core.Data;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
+using WingKitty.Core.Features.Overlays;
 using WingKitty.Core.Features.Uploads;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
@@ -105,6 +106,18 @@ public sealed class PackagePublishService(
             cancellationToken);
     }
 
+    public Task<PackageVersionDetailDto> ImportParsedManifestAsync(
+        Feed feed,
+        ParsedWinGetManifest parsed,
+        IReadOnlyDictionary<int, string>? installerBlobBindings,
+        Guid? actorUserId,
+        bool publishImmediately,
+        bool canPublishDirectly,
+        CancellationToken cancellationToken = default) =>
+        ImportParsedManifestAsync(
+            feed, parsed, installerBlobBindings, actorUserId, publishImmediately, canPublishDirectly,
+            upstreamKind: null, upstreamRef: null, cancellationToken);
+
     public async Task<PackageVersionDetailDto> ImportParsedManifestAsync(
         Feed feed,
         ParsedWinGetManifest parsed,
@@ -112,6 +125,8 @@ public sealed class PackagePublishService(
         Guid? actorUserId,
         bool publishImmediately,
         bool canPublishDirectly,
+        UpstreamKind? upstreamKind,
+        string? upstreamRef,
         CancellationToken cancellationToken = default)
     {
         var normalizedBindings = installerBlobBindings is null
@@ -124,7 +139,8 @@ public sealed class PackagePublishService(
             feed,
             parsed,
             normalizedBindings,
-            new PublishActorContext(actorUserId, publishImmediately, canPublishDirectly, null),
+            new PublishActorContext(
+                actorUserId, publishImmediately, canPublishDirectly, null, upstreamKind, upstreamRef),
             cancellationToken);
     }
 
@@ -145,9 +161,11 @@ public sealed class PackagePublishService(
         if (sourceInstallers.Count == 0)
             throw new ArgumentException("Manifest must include at least one installer.");
 
-        var outOfRange = blobBindings.Keys.FirstOrDefault(k => k < 0 || k >= sourceInstallers.Count);
-        if (blobBindings.Keys.Any(k => k < 0 || k >= sourceInstallers.Count))
-            throw new ArgumentException($"Installer blob binding index {outOfRange} is out of range.");
+        foreach (var key in blobBindings.Keys)
+        {
+            if (key < 0 || key >= sourceInstallers.Count)
+                throw new ArgumentException($"Installer blob binding index {key} is out of range.");
+        }
 
         var now = timeProvider.GetUtcNow();
         var packageId = parsed.PackageIdentifier.Trim();
@@ -158,8 +176,19 @@ public sealed class PackagePublishService(
         var (package, isNewPackage) = await ResolveOrCreatePackageAsync(
             feed, packageId, versionStr, defaultLocale, status, now, cancellationToken);
 
+        if (actor.UpstreamKind.HasValue && (isNewPackage || status == PackageVersionStatus.Published))
+        {
+            package.UpstreamKind = actor.UpstreamKind.Value;
+            if (!string.IsNullOrWhiteSpace(actor.UpstreamRef))
+                package.UpstreamRef = actor.UpstreamRef.Trim();
+        }
+
+        var (effectiveManifest, effectiveInstallers, effectiveBlobBindings) =
+            ApplyStoredOverlay(package, parsed.Version, sourceInstallers, blobBindings);
+        defaultLocale = effectiveManifest.DefaultLocale;
+
         var prepared = await PrepareInstallersAsync(
-            feed, sourceInstallers, blobBindings, actor.PrecomputedAnalyses, now, cancellationToken);
+            feed, effectiveInstallers, effectiveBlobBindings, actor.PrecomputedAnalyses, now, cancellationToken);
 
         if (prepared.ExtractedIconSha is not null &&
             string.IsNullOrWhiteSpace(package.IconBlobSha256) &&
@@ -169,17 +198,17 @@ public sealed class PackagePublishService(
             prepared.ReferencedBlobs.Add(prepared.ExtractedIconSha);
         }
 
-        var canonicalVersion = parsed.Version with { Installers = prepared.CanonicalInstallers };
+        var canonicalVersion = effectiveManifest with { Installers = prepared.CanonicalInstallers };
         var manifestJson = WinGetJsonSerializer.Serialize(canonicalVersion);
         var (tags, monikers, commands) =
-            ExtractSearchMetadata(parsed.Version, defaultLocale, prepared.CanonicalInstallers);
+            ExtractSearchMetadata(effectiveManifest, defaultLocale, prepared.CanonicalInstallers);
 
         var packageVersion = new PackageVersion
         {
             Package = package,
             Version = versionStr,
             NormalizedVersion = WinGetVersionComparer.Normalize(versionStr),
-            Channel = parsed.Version.Channel?.Trim(),
+            Channel = effectiveManifest.Channel?.Trim(),
             Status = status,
             DefaultLocale = defaultLocale.PackageLocale,
             ManifestJson = manifestJson,
@@ -251,11 +280,24 @@ public sealed class PackagePublishService(
                 $"Version '{versionStr}' of '{packageId}' already exists in feed '{feed.Slug}'.");
         }
 
-        // Only mutate live catalog display metadata when the new version is immediately Published.
+        // Only overwrite live catalog display metadata when publishing a version >= the highest Published version.
         if (status == PackageVersionStatus.Published)
         {
-            package.DefaultName = defaultLocale.PackageName ?? package.DefaultName;
-            package.DefaultPublisher = defaultLocale.Publisher ?? package.DefaultPublisher;
+            var publishedVersions = await db.PackageVersions
+                .AsNoTracking()
+                .Where(v => v.PackageId == package.Id && v.Status == PackageVersionStatus.Published)
+                .Select(v => v.Version)
+                .ToListAsync(cancellationToken);
+
+            var highest = publishedVersions.Count > 0
+                ? publishedVersions.Max(WinGetVersionComparer.Instance)
+                : null;
+            if (highest is null || WinGetVersionComparer.Instance.Compare(versionStr, highest) >= 0)
+            {
+                package.DefaultName = defaultLocale.PackageName ?? package.DefaultName;
+                package.DefaultPublisher = defaultLocale.Publisher ?? package.DefaultPublisher;
+            }
+
             package.UpdatedAt = now;
         }
 
@@ -448,7 +490,7 @@ public sealed class PackagePublishService(
         return (manifestInstallers, blobBindings);
     }
 
-    private static (string[] Tags, string[] Monikers, string[] Commands) ExtractSearchMetadata(
+    internal static (string[] Tags, string[] Monikers, string[] Commands) ExtractSearchMetadata(
         ManifestVersion version,
         DefaultLocaleManifest defaultLocale,
         List<InstallerManifest> canonicalInstallers)
@@ -550,7 +592,7 @@ public sealed class PackagePublishService(
         return PackageVersionStatus.Published;
     }
 
-    private static string BuildSearchText(
+    internal static string BuildSearchText(
         string packageId,
         ManifestVersion version,
         string[] tags,
@@ -605,11 +647,37 @@ public sealed class PackagePublishService(
         sb.Append(value.Trim());
     }
 
+    private static (ManifestVersion Manifest, IReadOnlyList<InstallerManifest> Installers, Dictionary<int, string>
+        BlobBindings) ApplyStoredOverlay(
+            Package package,
+            ManifestVersion manifest,
+            IReadOnlyList<InstallerManifest> sourceInstallers,
+            Dictionary<int, string> blobBindings)
+    {
+        var overlay = CorporateOverlayEngine.ParseJson(package.CorporateOverlayJson);
+        if (overlay is null)
+            return (manifest, sourceInstallers, blobBindings);
+
+        var (applied, survivingIndices) = CorporateOverlayEngine.ApplyWithIndices(manifest, overlay);
+
+        var remappedBindings = new Dictionary<int, string>();
+        for (var newIndex = 0; newIndex < survivingIndices.Count; newIndex++)
+        {
+            var oldIndex = survivingIndices[newIndex];
+            if (blobBindings.TryGetValue(oldIndex, out var blobSha))
+                remappedBindings[newIndex] = blobSha;
+        }
+
+        return (applied.Manifest, applied.Manifest.Installers ?? [], remappedBindings);
+    }
+
     private sealed record PublishActorContext(
         Guid? ActorUserId,
         bool PublishImmediately,
         bool CanPublishDirectly,
-        IReadOnlyDictionary<string, BlobAnalysisResponse>? PrecomputedAnalyses);
+        IReadOnlyDictionary<string, BlobAnalysisResponse>? PrecomputedAnalyses,
+        UpstreamKind? UpstreamKind = null,
+        string? UpstreamRef = null);
 
     private sealed record PreparedInstallersResult(
         List<InstallerManifest> CanonicalInstallers,

@@ -7,6 +7,7 @@ using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Storage;
 using WingKitty.Protocol;
 using WingKitty.Protocol.Models;
+using WingKitty.Protocol.Versioning;
 
 namespace WingKitty.Core.Features.Packages;
 
@@ -66,7 +67,7 @@ public sealed class PackageLifecycleService(
         }
 
         var now = timeProvider.GetUtcNow();
-        ApplyStatusTransition(feed, entity, command, targetStatus, now);
+        await ApplyStatusTransitionAsync(feed, entity, command, targetStatus, now, cancellationToken);
 
         entity.Package.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
@@ -234,6 +235,10 @@ public sealed class PackageLifecycleService(
         if (string.IsNullOrWhiteSpace(comment))
             throw new ArgumentException("A rejection reason comment is required.");
 
+        var trimmedComment = comment.Trim();
+        if (trimmedComment.Length > 2000)
+            throw new ArgumentException("Rejection comment cannot exceed 2000 characters.");
+
         var trimmedId = packageIdentifier.Trim();
         var trimmedVersion = version.Trim();
         var isRelational = db.Database.IsRelational();
@@ -271,7 +276,7 @@ public sealed class PackageLifecycleService(
             PackageVersionId = entity.Id,
             ReviewerUserId = reviewerUserId,
             Decision = ApprovalDecision.Rejected,
-            Comment = comment.Trim(),
+            Comment = trimmedComment,
             CreatedAt = now,
         });
 
@@ -314,16 +319,17 @@ public sealed class PackageLifecycleService(
             feed.Id, entity.Package.PackageIdentifier, entity.Version, includeUnpublished: true, cancellationToken))!;
     }
 
-    private void ApplyStatusTransition(
+    private async Task ApplyStatusTransitionAsync(
         Feed feed,
         PackageVersion entity,
         ChangeVersionStatusCommand command,
         PackageVersionStatus targetStatus,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         if (targetStatus == PackageVersionStatus.Published)
         {
-            TransitionToPublished(feed, entity, command, now);
+            await TransitionToPublishedAsync(feed, entity, command, now, cancellationToken);
             return;
         }
 
@@ -345,17 +351,22 @@ public sealed class PackageLifecycleService(
         entity.QuarantineReason = null;
     }
 
-    private void TransitionToPublished(
+    private async Task TransitionToPublishedAsync(
         Feed feed,
         PackageVersion entity,
         ChangeVersionStatusCommand command,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         if (feed.RequireFourEyesApproval && entity.CreatedByUserId == command.ActorUserId)
         {
             throw new InvalidOperationException(
                 "4-Eyes approval policy requires a different reviewer than the publisher.");
         }
+
+        var trimmedComment = command.Comment?.Trim();
+        if (trimmedComment is { Length: > 2000 })
+            throw new ArgumentException("Approval comment cannot exceed 2000 characters.");
 
         foreach (var inst in entity.Installers)
         {
@@ -366,21 +377,36 @@ public sealed class PackageLifecycleService(
         entity.Status = PackageVersionStatus.Published;
         entity.QuarantineReason = null;
         entity.PublishedAt ??= now;
-        SyncPackageCatalogMetadata(entity);
+        await SyncPackageCatalogMetadataAsync(entity, cancellationToken);
 
         db.VersionApprovals.Add(new VersionApproval
         {
             PackageVersionId = entity.Id,
             ReviewerUserId = command.ActorUserId,
             Decision = ApprovalDecision.Approved,
-            Comment = command.Comment?.Trim(),
+            Comment = trimmedComment,
             CreatedAt = now,
         });
     }
 
-    private static void SyncPackageCatalogMetadata(PackageVersion entity)
+    private async Task SyncPackageCatalogMetadataAsync(PackageVersion entity, CancellationToken cancellationToken)
     {
-        // Sync live Package catalog display metadata once a version becomes Published.
+        // Only update live Package catalog display metadata when the published version is >= the highest Published version.
+        var publishedVersions = await db.PackageVersions
+            .AsNoTracking()
+            .Where(v => v.PackageId == entity.PackageId &&
+                        v.Id != entity.Id &&
+                        v.Status == PackageVersionStatus.Published)
+            .Select(v => v.Version)
+            .ToListAsync(cancellationToken);
+
+        if (publishedVersions.Count > 0)
+        {
+            var highest = publishedVersions.Max(WinGetVersionComparer.Instance);
+            if (highest is not null && WinGetVersionComparer.Instance.Compare(entity.Version, highest) < 0)
+                return;
+        }
+
         var manifest = WinGetJsonSerializer.Deserialize<ManifestVersion>(entity.ManifestJson);
         if (!string.IsNullOrWhiteSpace(manifest?.DefaultLocale.PackageName))
             entity.Package.DefaultName = manifest.DefaultLocale.PackageName.Trim();
@@ -397,6 +423,9 @@ public sealed class PackageLifecycleService(
             throw new ArgumentException("A reason is required when quarantining a package version.");
 
         var trimmedReason = command.Comment.Trim();
+        if (trimmedReason.Length > 1024)
+            throw new ArgumentException("Quarantine reason cannot exceed 1024 characters.");
+
         entity.Status = PackageVersionStatus.Quarantined;
         entity.QuarantineReason = trimmedReason;
 
@@ -410,12 +439,23 @@ public sealed class PackageLifecycleService(
         });
     }
 
-    private Task<int> LockPackageVersionRowAsync(
+    private async Task LockPackageVersionRowAsync(
         Guid feedId,
         string packageIdentifier,
         string version,
-        CancellationToken cancellationToken) =>
-        db.Database.ExecuteSqlAsync(
+        CancellationToken cancellationToken)
+    {
+        // Lock parent package BEFORE child version to match DeletePackageAsync and prevent deadlocks (40P01).
+        await db.Database.ExecuteSqlAsync(
+            $"""
+             SELECT p."Id" FROM packages p
+             WHERE p."FeedId" = {feedId}
+               AND p."PackageIdentifier" = {packageIdentifier}
+             FOR UPDATE OF p
+             """,
+            cancellationToken);
+
+        await db.Database.ExecuteSqlAsync(
             $"""
              SELECT pv."Id" FROM package_versions pv
              INNER JOIN packages p ON p."Id" = pv."PackageId"
@@ -425,8 +465,9 @@ public sealed class PackageLifecycleService(
              FOR UPDATE OF pv
              """,
             cancellationToken);
+    }
 
-    private static bool WasEverPublished(PackageVersion entity) =>
+    internal static bool WasEverPublished(PackageVersion entity) =>
         entity.PublishedAt.HasValue ||
         entity.Status is PackageVersionStatus.Published or PackageVersionStatus.Quarantined;
 

@@ -52,6 +52,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/feeds/{feedSlug}/mirror/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ImportUpstreamPackage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchers/test-regex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["TestWatcherRegex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/link-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetFeedLinkHealthSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}/check-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["CheckPackageVersionLinks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/link-health/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["TriggerLinkHealthCheck"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/gitops/webhooks/{repoId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["HandleGitOpsWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/info": {
         parameters: {
             query?: never;
@@ -581,6 +677,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/overlay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetCorporateOverlay"];
+        put: operations["SaveCorporateOverlay"];
+        post?: never;
+        delete: operations["DeleteCorporateOverlay"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/overlay/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["PreviewCorporateOverlay"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/overlay/reapply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ReapplyCorporateOverlay"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals": {
         parameters: {
             query?: never;
@@ -751,6 +895,166 @@ export interface paths {
         get: operations["ListNotificationDeliveries"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upstream/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetUpstreamSyncStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upstream/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["SearchUpstreamCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upstream/packages/{packageIdentifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetUpstreamPackage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upstream/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["SyncUpstreamCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/watchers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ListFeedWatchers"];
+        put: operations["SaveFeedWatcher"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/watchers/{watcherId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetFeedWatcher"];
+        put?: never;
+        post?: never;
+        delete: operations["DeleteFeedWatcher"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/watchers/{watcherId}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["RunFeedWatcher"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/gitops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ListGitOpsRepositories"];
+        put?: never;
+        post: operations["CreateGitOpsRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/gitops/{repoId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["UpdateGitOpsRepository"];
+        post?: never;
+        delete: operations["DeleteGitOpsRepository"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{feedSlug}/gitops/{repoId}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["SyncGitOpsRepository"];
         delete?: never;
         options?: never;
         head?: never;
@@ -951,6 +1255,8 @@ export interface components {
             identitySource: null | string;
             groups: string[];
             globalPermissions: string[];
+            /** @default false */
+            canBrowseUpstream: boolean;
         };
         BlobAnalysisResponse: {
             sha256: string;
@@ -978,6 +1284,11 @@ export interface components {
         ChangeVersionStatusRequest: {
             targetStatus: components["schemas"]["PackageVersionStatus"];
             comment?: null | string;
+        };
+        CheckLinksRequest: {
+            verifyHash?: null | boolean;
+            /** Format: int32 */
+            batchSize?: null | number | string;
         };
         CiPushCompanionFileRequest: {
             blobSha256: string;
@@ -1019,6 +1330,46 @@ export interface components {
             fileName: string;
             contentType: string;
             deduplicated: boolean;
+        };
+        CorporateOverlayDto: {
+            /** Format: uuid */
+            packageId: string;
+            feedSlug: string;
+            packageIdentifier: string;
+            overlay: null | components["schemas"]["CorporateOverlaySpec"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        CorporateOverlayPreviewResult: {
+            packageIdentifier: string;
+            version: string;
+            originalManifest: components["schemas"]["ManifestVersion"];
+            patchedManifest: components["schemas"]["ManifestVersion"];
+            /** Format: int32 */
+            originalInstallerCount: number | string;
+            /** Format: int32 */
+            removedInstallerCount: number | string;
+            appliedRules: string[];
+        };
+        CorporateOverlaySpec: {
+            allowedArchitectures?: null | string[];
+            excludedArchitectures?: null | string[];
+            allowedInstallerTypes?: null | string[];
+            excludedInstallerTypes?: null | string[];
+            allowedLocales?: null | string[];
+            scopeOverride?: null | string;
+            upgradeBehaviorOverride?: null | string;
+            elevationRequirementOverride?: null | string;
+            requireExplicitUpgradeOverride?: null | boolean;
+            channelOverride?: null | string;
+            monikerOverride?: null | string;
+            installationNotesOverride?: null | string;
+            switchOverrides?: null | components["schemas"]["InstallerSwitches"];
+            appendCustomSwitch?: boolean;
+            expectedReturnCodesOverride?: null | components["schemas"]["ExpectedReturnCode"][];
+            replaceExpectedReturnCodes?: boolean;
+            additionalTags?: null | string[];
+            additionalCommands?: null | string[];
         };
         CreateFeedRequest: {
             slug: string;
@@ -1202,6 +1553,41 @@ export interface components {
         };
         /** @enum {unknown} */
         FeedType: "Hosted" | "Mirror" | "Virtual";
+        GitOpsRepositoryDto: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            feedId: string;
+            feedSlug: string;
+            name: string;
+            provider: components["schemas"]["UpstreamKind"];
+            repositoryUrl: string;
+            branch: string;
+            manifestsPath: string;
+            hasWebhookSecret: boolean;
+            hasAccessToken: boolean;
+            autoPublish: boolean;
+            enabled: boolean;
+            lastCommitSha: null | string;
+            /** Format: date-time */
+            lastSyncedAt: null | string;
+            lastStatus: null | string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        GitOpsSyncResultDto: {
+            /** Format: uuid */
+            repositoryId: string;
+            skipped: boolean;
+            commitSha: null | string;
+            /** Format: int32 */
+            importedCount: number | string;
+            /** Format: int32 */
+            skippedExistingCount: number | string;
+            /** Format: int32 */
+            errorCount: number | string;
+            messages: string[];
+        };
         GpoOnboardingResult: {
             sourceName: string;
             sourceIdentifier: string;
@@ -1346,6 +1732,9 @@ export interface components {
             expectedReturnCodes: null | components["schemas"]["InstallerExpectedReturnCodeRecord"][];
             scanStatus: components["schemas"]["ScanStatus"];
             authenticode?: null | components["schemas"]["InstallerAuthenticodeRecord"];
+            linkHealthStatus?: components["schemas"]["LinkHealthStatus"];
+            /** Format: date-time */
+            lastCheckedAt?: null | string;
         };
         InstallerExpectedReturnCodeRecord: {
             /** Format: int64 */
@@ -1424,6 +1813,51 @@ export interface components {
             token: components["schemas"]["FeedTokenDto"];
             rawToken: string;
         };
+        LinkHealthCheckItemResultDto: {
+            /** Format: uuid */
+            installerId: string;
+            packageIdentifier: string;
+            version: string;
+            externalUrl: string;
+            previousStatus: components["schemas"]["LinkHealthStatus"];
+            currentStatus: components["schemas"]["LinkHealthStatus"];
+            hashVerified: boolean;
+            autoQuarantined: boolean;
+            detail: null | string;
+        };
+        LinkHealthCheckSummaryDto: {
+            /** Format: int32 */
+            checkedCount: number | string;
+            /** Format: int32 */
+            healthyCount: number | string;
+            /** Format: int32 */
+            brokenCount: number | string;
+            /** Format: int32 */
+            hashDriftCount: number | string;
+            /** Format: int32 */
+            autoQuarantinedCount: number | string;
+            items: components["schemas"]["LinkHealthCheckItemResultDto"][];
+        };
+        LinkHealthFeedSummaryDto: {
+            feedSlug: string;
+            /** Format: int32 */
+            externalInstallerCount: number | string;
+            /** Format: int32 */
+            healthyCount: number | string;
+            /** Format: int32 */
+            brokenCount: number | string;
+            /** Format: int32 */
+            hashDriftCount: number | string;
+            /** Format: int32 */
+            unknownCount: number | string;
+            /** Format: date-time */
+            lastCheckedAt: null | string;
+        };
+        /**
+         * @default Unknown
+         * @enum {unknown}
+         */
+        LinkHealthStatus: "Unknown" | "Healthy" | "Broken" | "HashDrift";
         LocalLoginRequest: {
             username: string;
             password: string;
@@ -1438,6 +1872,24 @@ export interface components {
         MicrosoftEntraIdAuthenticationInfo: {
             resource: string;
             scope?: null | string;
+        };
+        MirrorImportRequest: {
+            packageIdentifier: string;
+            version?: null | string;
+            rehostBinaries?: null | boolean;
+            /** @default true */
+            publishImmediately: boolean;
+        };
+        MirrorImportResultDto: {
+            version: components["schemas"]["PackageVersionDetailDto"];
+            upstreamKind: components["schemas"]["UpstreamKind"];
+            upstreamRef: string;
+            /** Format: int32 */
+            rehostedInstallerCount: number | string;
+            /** Format: int32 */
+            externalInstallerCount: number | string;
+            /** Format: int32 */
+            manifestFileCount: number | string;
         };
         MsiRepackageResponse: {
             blobSha256: string;
@@ -1671,6 +2123,10 @@ export interface components {
             packagePrefix: null | string;
             permissions: string[];
         };
+        PreviewCorporateOverlayRequest: {
+            version?: null | string;
+            overlay?: null | components["schemas"]["CorporateOverlaySpec"];
+        };
         PromotePackageRequest: {
             targetFeedSlug: string;
             comment?: null | string;
@@ -1716,6 +2172,9 @@ export interface components {
             installers: null | components["schemas"]["PublishInstallerRequest"][];
             /** @default true */
             publishImmediately: boolean;
+        };
+        ReapplyCorporateOverlayRequest: {
+            version: string;
         };
         RejectVersionRequest: {
             comment: string;
@@ -1779,6 +2238,30 @@ export interface components {
              */
             graceHours: number | string;
         };
+        RunWatcherRequest: {
+            /** @default false */
+            force: boolean;
+        };
+        SaveCorporateOverlayRequest: {
+            overlay: components["schemas"]["CorporateOverlaySpec"];
+        };
+        SaveGitOpsRepositoryRequest: {
+            name: string;
+            provider: components["schemas"]["UpstreamKind"];
+            repositoryUrl: string;
+            /** @default main */
+            branch: string;
+            /** @default manifests */
+            manifestsPath: string;
+            webhookSecret?: null | string;
+            accessToken?: null | string;
+            /** @default false */
+            clearAccessToken: boolean;
+            /** @default false */
+            autoPublish: boolean;
+            /** @default true */
+            enabled: boolean;
+        };
         SaveNotificationRuleRequest: {
             name: string;
             provider: string;
@@ -1788,6 +2271,21 @@ export interface components {
             subscribedEvents?: null | string[];
             /** Format: uuid */
             feedId?: null | string;
+            /** @default true */
+            enabled: boolean;
+        };
+        SaveWatcherRequest: {
+            packageIdentifier: string;
+            provider: components["schemas"]["UpstreamKind"];
+            sourceUrl: string;
+            assetRegex?: null | string;
+            secretToken?: null | string;
+            /** @default false */
+            clearSecret: boolean;
+            /** @default 0 0 *\/6 * * ? */
+            cronExpression: string;
+            /** @default false */
+            autoPublish: boolean;
             /** @default true */
             enabled: boolean;
         };
@@ -1810,6 +2308,29 @@ export interface components {
             hasExternalKek: boolean;
             oidcEnabled: boolean;
             supportedWinGetApiVersions: string[];
+        };
+        TestWatcherRegexRequest: {
+            provider: components["schemas"]["UpstreamKind"];
+            sourceUrl: string;
+            assetRegex?: null | string;
+            secretToken?: null | string;
+            feedSlug?: null | string;
+            /** Format: uuid */
+            watcherId?: null | string;
+            /**
+             * Format: int32
+             * @default 5
+             */
+            maxReleases: number | string;
+        };
+        TestWatcherRegexResultDto: {
+            sourceUrl: string;
+            assetRegex: null | string;
+            /** Format: int32 */
+            totalReleases: number | string;
+            /** Format: int32 */
+            totalMatchedAssets: number | string;
+            releases: components["schemas"]["WatcherReleasePreviewDto"][];
         };
         TopPackageStat: {
             feedSlug: string;
@@ -1869,6 +2390,64 @@ export interface components {
             description: null | string;
             permissions: string[];
         };
+        /** @enum {unknown} */
+        UpstreamKind: "Manual" | "WinGetPkgs" | "GitHub" | "GitLab" | "CustomJson";
+        UpstreamPackageDetailDto: {
+            sourceName: string;
+            packageIdentifier: string;
+            name: string;
+            publisher: string;
+            moniker: null | string;
+            latestVersion: null | string;
+            versions: string[];
+            tags: string[];
+            commands: string[];
+            /** Format: date-time */
+            syncedAt: string;
+        };
+        UpstreamPackagePageDto: {
+            items: components["schemas"]["UpstreamPackageSummaryDto"][];
+            /** Format: int32 */
+            totalCount: number | string;
+            /** Format: int32 */
+            page: number | string;
+            /** Format: int32 */
+            pageSize: number | string;
+            syncStatus: null | components["schemas"]["UpstreamSyncStatusDto"];
+        };
+        UpstreamPackageSummaryDto: {
+            sourceName: string;
+            packageIdentifier: string;
+            name: string;
+            publisher: string;
+            moniker: null | string;
+            latestVersion: null | string;
+            tags: string[];
+            commands: string[];
+            /** Format: date-time */
+            syncedAt: string;
+        };
+        UpstreamSyncResultDto: {
+            skippedNotModified: boolean;
+            /** Format: int32 */
+            packageCount: number | string;
+            /** Format: date-time */
+            syncedAt: string;
+            eTag: null | string;
+        };
+        UpstreamSyncStatusDto: {
+            sourceName: string;
+            sourceUrl: string;
+            enabled: boolean;
+            airGapBlocked: boolean;
+            /** Format: date-time */
+            lastAttemptedAt: null | string;
+            /** Format: date-time */
+            lastSucceededAt: null | string;
+            /** Format: int32 */
+            packageCount: number | string;
+            lastError: null | string;
+        };
         UserDto: {
             /** Format: uuid */
             id: string;
@@ -1927,6 +2506,50 @@ export interface components {
             packageCount: number | string;
             /** Format: int32 */
             publishedVersionCount: number | string;
+        };
+        WatcherDto: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            packageId: string;
+            feedSlug: string;
+            packageIdentifier: string;
+            provider: components["schemas"]["UpstreamKind"];
+            sourceUrl: string;
+            assetRegex: null | string;
+            hasSecret: boolean;
+            cronExpression: string;
+            autoPublish: boolean;
+            lastSeenVersion: null | string;
+            /** Format: date-time */
+            lastCheckedAt: null | string;
+            enabled: boolean;
+        };
+        WatcherMatchedAssetDto: {
+            name: string;
+            downloadUrl: string;
+            /** Format: int64 */
+            sizeBytes: null | number | string;
+            matched: boolean;
+        };
+        WatcherReleasePreviewDto: {
+            tagName: string;
+            version: string;
+            isPrerelease: boolean;
+            /** Format: date-time */
+            publishedAt: null | string;
+            assets: components["schemas"]["WatcherMatchedAssetDto"][];
+        };
+        WatcherRunResultDto: {
+            /** Format: uuid */
+            watcherId: string;
+            packageIdentifier: string;
+            newVersionDetected: boolean;
+            detectedVersion: null | string;
+            /** Format: int32 */
+            matchedAssetCount: number | string;
+            importedVersion: null | components["schemas"]["PackageVersionDetailDto"];
+            message: null | string;
         };
         YamlFilePayload: {
             fileName: string;
@@ -2036,6 +2659,368 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardSummaryDto"];
+                };
+            };
+        };
+    };
+    ImportUpstreamPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MirrorImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorImportResultDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    TestWatcherRegex: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestWatcherRegexRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestWatcherRegexResultDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    GetFeedLinkHealthSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkHealthFeedSummaryDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    CheckPackageVersionLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                packageIdentifier: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["CheckLinksRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkHealthCheckSummaryDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    TriggerLinkHealthCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["CheckLinksRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkHealthCheckSummaryDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    HandleGitOpsWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repoId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitOpsSyncResultDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
@@ -3557,6 +4542,338 @@ export interface operations {
             };
         };
     };
+    GetCorporateOverlay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                packageIdentifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateOverlayDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    SaveCorporateOverlay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                packageIdentifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveCorporateOverlayRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateOverlayDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    DeleteCorporateOverlay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                packageIdentifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    PreviewCorporateOverlay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                packageIdentifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewCorporateOverlayRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateOverlayPreviewResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    ReapplyCorporateOverlay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                packageIdentifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReapplyCorporateOverlayRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageVersionDetailDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     ListPendingApprovals: {
         parameters: {
             query?: {
@@ -4021,6 +5338,773 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationDeliveryDto"][];
+                };
+            };
+        };
+    };
+    GetUpstreamSyncStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamSyncStatusDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    SearchUpstreamCatalog: {
+        parameters: {
+            query?: {
+                q?: string;
+                page?: number | string;
+                pageSize?: number | string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamPackagePageDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    GetUpstreamPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                packageIdentifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamPackageDetailDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    SyncUpstreamCatalog: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamSyncResultDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    ListFeedWatchers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatcherDto"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    SaveFeedWatcher: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveWatcherRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatcherDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    GetFeedWatcher: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                watcherId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatcherDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    DeleteFeedWatcher: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                watcherId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    RunFeedWatcher: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                watcherId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["RunWatcherRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatcherRunResultDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    ListGitOpsRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitOpsRepositoryDto"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    CreateGitOpsRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveGitOpsRepositoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitOpsRepositoryDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    UpdateGitOpsRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                repoId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveGitOpsRepositoryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitOpsRepositoryDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    DeleteGitOpsRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                repoId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    SyncGitOpsRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedSlug: string;
+                repoId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitOpsSyncResultDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };

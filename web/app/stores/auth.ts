@@ -10,6 +10,7 @@ export const useAuthStore = defineStore("auth", () => {
   const loading = ref(false);
   const feedsVersion = ref(0);
   let inflightSession: Promise<AuthMeResponse | null> | null = null;
+  let sessionReqId = 0;
 
   function notifyFeedsChanged() {
     feedsVersion.value++;
@@ -47,14 +48,20 @@ export const useAuthStore = defineStore("auth", () => {
     hasGlobalPermission("system.webhooks.manage"),
   );
 
+  const canBrowseUpstream = computed(
+    () => session.value?.canBrowseUpstream === true,
+  );
+
   async function fetchSession(force = false): Promise<AuthMeResponse | null> {
     if (loaded.value && !force) return session.value;
     if (inflightSession && !force) return inflightSession;
 
+    const reqId = ++sessionReqId;
     loading.value = true;
     const request = (async () => {
       try {
         const { data, error } = await apiClient.GET("/api/v1/auth/me");
+        if (reqId !== sessionReqId) return session.value;
         if (!error && data) {
           session.value = data;
           loaded.value = true;
@@ -63,8 +70,10 @@ export const useAuthStore = defineStore("auth", () => {
       } catch {
         return session.value;
       } finally {
-        loading.value = false;
-        inflightSession = null;
+        if (reqId === sessionReqId) {
+          loading.value = false;
+          inflightSession = null;
+        }
       }
     })();
 
@@ -75,6 +84,7 @@ export const useAuthStore = defineStore("auth", () => {
   async function loginLocal(
     username: string,
     password: string,
+    fallbackError?: string,
   ): Promise<{ ok: boolean; error?: string }> {
     const { data, error } = await apiClient.POST("/api/v1/auth/login", {
       body: { username, password },
@@ -82,20 +92,26 @@ export const useAuthStore = defineStore("auth", () => {
     if (error || !data) {
       return {
         ok: false,
-        error: formatApiError(error, "Invalid credentials"),
+        error: formatApiError(error, fallbackError),
       };
     }
+    sessionReqId++;
+    inflightSession = null;
+    loading.value = false;
     session.value = data;
     loaded.value = true;
     return { ok: true };
   }
 
-  async function setupInitialAdmin(payload: {
-    username: string;
-    password: string;
-    email?: string | null;
-    displayName?: string | null;
-  }): Promise<{ ok: boolean; error?: string }> {
+  async function setupInitialAdmin(
+    payload: {
+      username: string;
+      password: string;
+      email?: string | null;
+      displayName?: string | null;
+    },
+    fallbackError?: string,
+  ): Promise<{ ok: boolean; error?: string }> {
     const { data, error } = await apiClient.POST("/api/v1/auth/setup", {
       body: {
         username: payload.username,
@@ -107,17 +123,28 @@ export const useAuthStore = defineStore("auth", () => {
     if (error || !data) {
       return {
         ok: false,
-        error: formatApiError(error, "Initial setup failed"),
+        error: formatApiError(error, fallbackError),
       };
     }
+    sessionReqId++;
+    inflightSession = null;
+    loading.value = false;
     session.value = data;
     loaded.value = true;
     return { ok: true };
   }
 
   async function logout(): Promise<void> {
-    await apiClient.POST("/api/v1/auth/logout");
-    await fetchSession(true);
+    try {
+      await apiClient.POST("/api/v1/auth/logout");
+    } finally {
+      sessionReqId++;
+      inflightSession = null;
+      session.value = null;
+      loaded.value = false;
+      loading.value = false;
+      await fetchSession(true);
+    }
   }
 
   return {
@@ -134,6 +161,7 @@ export const useAuthStore = defineStore("auth", () => {
     canReadAudit,
     canManageAuditCheckpoints,
     canManageNotifications,
+    canBrowseUpstream,
     hasGlobalPermission,
     notifyFeedsChanged,
     fetchSession,

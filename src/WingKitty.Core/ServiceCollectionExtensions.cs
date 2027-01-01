@@ -14,10 +14,15 @@ using WingKitty.Core.Features.Audit;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Features.Dashboard;
 using WingKitty.Core.Features.Feeds;
+using WingKitty.Core.Features.GitOps;
+using WingKitty.Core.Features.LinkHealth;
 using WingKitty.Core.Features.Notifications;
+using WingKitty.Core.Features.Overlays;
 using WingKitty.Core.Features.Packages;
 using WingKitty.Core.Features.Rbac;
 using WingKitty.Core.Features.Uploads;
+using WingKitty.Core.Features.Upstream;
+using WingKitty.Core.Features.Watchers;
 using WingKitty.Core.Features.WinGetSearch;
 using WingKitty.Core.Notifications;
 using WingKitty.Core.Options;
@@ -51,7 +56,9 @@ public static class ServiceCollectionExtensions
             bool enableBackgroundJobs = true)
         {
             services.TryAddSingleton(TimeProvider.System);
-            services.Configure<WingKittyOptions>(configuration.GetSection(WingKittyOptions.SectionName));
+            services.AddSingleton<IValidateOptions<WingKittyOptions>, WingKittyOptionsValidator>();
+            services.AddOptionsWithValidateOnStart<WingKittyOptions>()
+                .Bind(configuration.GetSection(WingKittyOptions.SectionName));
 
             services.AddHybridCache(cache =>
             {
@@ -139,11 +146,29 @@ public static class ServiceCollectionExtensions
             services.AddScoped<PackageLifecycleService>();
             services.AddScoped<PackagePromotionService>();
             services.AddScoped<ApprovalsQueryService>();
+            services.AddScoped<CorporateOverlayService>();
+            services.AddScoped<WinGetPkgsManifestFetcher>();
+            services.AddScoped<UpstreamSyncService>();
+            services.AddScoped<UpstreamMirrorService>();
+            services.AddScoped<IReleaseProvider, GitHubReleaseProvider>();
+            services.AddScoped<IReleaseProvider, GitLabReleaseProvider>();
+            services.AddScoped<WatcherService>();
+            services.AddScoped<LinkHealthMonitorService>();
+            services.AddScoped<GitOpsSyncService>();
             services.AddScoped<DashboardService>();
             services.AddScoped<AuditService>();
             services.AddScoped<WinGetInformationService>();
             services.AddScoped<WinGetManifestSearchService>();
             services.AddScoped<WinGetPackageManifestService>();
+
+            services.AddHttpClient(UpstreamHttpClientFactory.HttpClientName, (sp, client) =>
+            {
+                var timeoutSec = sp.GetRequiredService<IOptions<WingKittyOptions>>().Value.Upstream.HttpTimeoutSeconds;
+                client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSec, 5, 600));
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("WingKitty-Mirror/1.0");
+            }).ConfigurePrimaryHttpMessageHandler(sp =>
+                UpstreamHttpClientFactory.CreateSsrfProtectedHttpHandler(
+                    sp.GetRequiredService<IOptions<WingKittyOptions>>()));
 
             services.AddHttpClient(NotificationChannelHelpers.HttpClientName, (sp, client) =>
             {
@@ -161,10 +186,12 @@ public static class ServiceCollectionExtensions
             services.AddScoped<NotificationDispatcher>();
             services.AddScoped<NotificationRuleService>();
             services.AddSingleton<NotificationDispatchChannel>();
+            services.AddSingleton<GitOpsWebhookChannel>();
 
             if (enableBackgroundJobs)
             {
                 services.AddHostedService<NotificationBackgroundWorker>();
+                services.AddHostedService<GitOpsWebhookWorker>();
 
                 services.AddQuartz(q =>
                 {
@@ -179,6 +206,35 @@ public static class ServiceCollectionExtensions
                         .ForJob(AuditCheckpointJob.Key)
                         .WithIdentity("AuditCheckpoint-trigger", "Security")
                         .WithSimpleSchedule(s => s.WithIntervalInHours(6).RepeatForever()));
+
+                    var syncIntervalHours = Math.Clamp(
+                        configuration.GetValue<int?>("WingKitty:Upstream:SyncIntervalHours") ?? 12,
+                        1,
+                        168);
+                    q.AddJob<UpstreamIndexSyncJob>(opts => opts.WithIdentity(UpstreamIndexSyncJob.Key));
+                    q.AddTrigger(opts => opts
+                        .ForJob(UpstreamIndexSyncJob.Key)
+                        .WithIdentity("UpstreamIndexSync-trigger", "Upstream")
+                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
+                        .WithSimpleSchedule(s => s.WithIntervalInHours(syncIntervalHours).RepeatForever()));
+
+                    q.AddJob<WatcherPollingJob>(opts => opts.WithIdentity(WatcherPollingJob.Key));
+                    q.AddTrigger(opts => opts
+                        .ForJob(WatcherPollingJob.Key)
+                        .WithIdentity("ReleaseWatcherPoll-trigger", "Upstream")
+                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
+                        .WithSimpleSchedule(s => s.WithIntervalInMinutes(15).RepeatForever()));
+
+                    var linkCheckHours = Math.Clamp(
+                        configuration.GetValue<int?>("WingKitty:LinkHealth:CheckIntervalHours") ?? 6,
+                        1,
+                        168);
+                    q.AddJob<LinkHealthCheckJob>(opts => opts.WithIdentity(LinkHealthCheckJob.Key));
+                    q.AddTrigger(opts => opts
+                        .ForJob(LinkHealthCheckJob.Key)
+                        .WithIdentity("LinkHealthCheck-trigger", "Upstream")
+                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
+                        .WithSimpleSchedule(s => s.WithIntervalInHours(linkCheckHours).RepeatForever()));
                 });
 
                 services.AddQuartzHostedService(opts => opts.WaitForJobsToComplete = true);

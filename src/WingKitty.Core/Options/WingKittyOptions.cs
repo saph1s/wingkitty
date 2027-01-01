@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using WingKitty.Core.Data.Enums;
 
 namespace WingKitty.Core.Options;
@@ -14,6 +15,8 @@ public sealed class WingKittyOptions
     public AuthOptions Auth { get; set; } = new();
     public ObservabilityOptions Observability { get; set; } = new();
     public NotificationsOptions Notifications { get; set; } = new();
+    public UpstreamOptions Upstream { get; set; } = new();
+    public LinkHealthOptions LinkHealth { get; set; } = new();
 }
 
 public sealed class DatabaseOptions
@@ -126,4 +129,91 @@ public sealed class NotificationsOptions
     /// Defaults to <see langword="false"/> to protect against SSRF (enable explicitly for internal receivers).
     /// </summary>
     public bool AllowPrivateNetworkWebhooks { get; set; }
+}
+
+public sealed class UpstreamOptions
+{
+    public const string DefaultSourceMsixUrl = "https://cdn.winget.microsoft.com/cache/source.msix";
+
+    public const string DefaultManifestRawBaseUrl =
+        "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests";
+
+    public const string DefaultManifestApiBaseUrl =
+        "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests";
+
+    public bool Enabled { get; set; } = true;
+    public string SourceName { get; set; } = "winget-pkgs";
+    public string SourceMsixUrl { get; set; } = DefaultSourceMsixUrl;
+    public string ManifestRawBaseUrl { get; set; } = DefaultManifestRawBaseUrl;
+    public string ManifestApiBaseUrl { get; set; } = DefaultManifestApiBaseUrl;
+    public string? GitHubToken { get; set; }
+    public int SyncIntervalHours { get; set; } = 12;
+    public int HttpTimeoutSeconds { get; set; } = 60;
+    public int MaxRedirects { get; set; } = 5;
+    public long MaxSourceMsixBytes { get; set; } = 256L * 1024 * 1024;
+    public long MaxIndexDbBytes { get; set; } = 512L * 1024 * 1024;
+    public long MaxManifestFileBytes { get; set; } = 512L * 1024;
+    public long MaxRehostFileBytes { get; set; } = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>
+    /// Allows upstream sync and mirror downloads to target private RFC1918/loopback hosts.
+    /// Defaults to <see langword="false"/> to protect against SSRF.
+    /// </summary>
+    public bool AllowPrivateNetworkUrls { get; set; }
+}
+
+public sealed class LinkHealthOptions
+{
+    public bool Enabled { get; set; } = true;
+    public int CheckIntervalHours { get; set; } = 6;
+    public bool VerifyHash { get; set; } = true;
+    public bool AutoQuarantineOnHashDrift { get; set; }
+    public long MaxHashCheckBytes { get; set; } = 512L * 1024 * 1024;
+    public int BatchSize { get; set; } = 100;
+}
+
+public sealed class WingKittyOptionsValidator : IValidateOptions<WingKittyOptions>
+{
+    public ValidateOptionsResult Validate(string? name, WingKittyOptions options)
+    {
+        var errors = new List<string>();
+
+        if (options.Upstream.SyncIntervalHours < 1)
+            errors.Add("WingKitty:Upstream:SyncIntervalHours must be >= 1.");
+        if (options.Upstream.HttpTimeoutSeconds is < 1 or > 600)
+            errors.Add("WingKitty:Upstream:HttpTimeoutSeconds must be between 1 and 600.");
+        if (options.Upstream.MaxRedirects is < 0 or > 20)
+            errors.Add("WingKitty:Upstream:MaxRedirects must be between 0 and 20.");
+        if (options.Upstream.MaxSourceMsixBytes <= 0)
+            errors.Add("WingKitty:Upstream:MaxSourceMsixBytes must be > 0.");
+        if (options.Upstream.MaxIndexDbBytes <= 0)
+            errors.Add("WingKitty:Upstream:MaxIndexDbBytes must be > 0.");
+        if (options.Upstream.MaxManifestFileBytes <= 0)
+            errors.Add("WingKitty:Upstream:MaxManifestFileBytes must be > 0.");
+        if (options.Upstream.MaxRehostFileBytes <= 0)
+            errors.Add("WingKitty:Upstream:MaxRehostFileBytes must be > 0.");
+
+        ValidateHttpUrl(options.Upstream.SourceMsixUrl, "WingKitty:Upstream:SourceMsixUrl", errors);
+        ValidateHttpUrl(options.Upstream.ManifestRawBaseUrl, "WingKitty:Upstream:ManifestRawBaseUrl", errors);
+        ValidateHttpUrl(options.Upstream.ManifestApiBaseUrl, "WingKitty:Upstream:ManifestApiBaseUrl", errors);
+
+        if (options.LinkHealth.CheckIntervalHours < 1)
+            errors.Add("WingKitty:LinkHealth:CheckIntervalHours must be >= 1.");
+        if (options.LinkHealth.MaxHashCheckBytes <= 0)
+            errors.Add("WingKitty:LinkHealth:MaxHashCheckBytes must be > 0.");
+        if (options.LinkHealth.BatchSize is < 1 or > 200)
+            errors.Add("WingKitty:LinkHealth:BatchSize must be between 1 and 200.");
+
+        return errors.Count > 0 ? ValidateOptionsResult.Fail(errors) : ValidateOptionsResult.Success;
+    }
+
+    private static void ValidateHttpUrl(string value, string key, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(value) ||
+            !Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            errors.Add($"{key} must be a valid absolute HTTP(S) URL.");
+        }
+    }
 }

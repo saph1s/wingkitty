@@ -32,6 +32,9 @@
     <PackageVersion Include="Konscious.Security.Cryptography.Argon2" Version="1.3.1"/>
     <PackageVersion Include="MailKit" Version="5.2.0"/>
 
+    <!-- Strictly read-only reader for external microsoft/winget-pkgs source.msix Public/index.db cache (NOT app DB) -->
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0"/>
+
     <!-- Logging, Health & Observability (NLog 6 + OpenTelemetry + Sentry) -->
     <PackageVersion Include="NLog.Web.AspNetCore" Version="6.3.0"/>
     <PackageVersion Include="Sentry.AspNetCore" Version="7.1.0"/>

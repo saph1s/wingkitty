@@ -18,12 +18,20 @@ public sealed class PackageQueryService(AppDbContext db)
         int page,
         int pageSize,
         IReadOnlyList<string>? allowedPackagePrefixes = null,
+        IReadOnlyList<string>? unpublishedPackagePrefixes = null,
         CancellationToken cancellationToken = default)
     {
         if (feed.FeedType != FeedType.Virtual)
         {
             return await ListPackagesAsync(
-                feed.Id, includeUnpublished, searchQuery, page, pageSize, allowedPackagePrefixes, cancellationToken);
+                feed.Id,
+                includeUnpublished,
+                searchQuery,
+                page,
+                pageSize,
+                allowedPackagePrefixes,
+                unpublishedPackagePrefixes,
+                cancellationToken);
         }
 
         page = Math.Max(1, page);
@@ -136,16 +144,18 @@ public sealed class PackageQueryService(AppDbContext db)
         int page,
         int pageSize,
         IReadOnlyList<string>? allowedPackagePrefixes = null,
+        IReadOnlyList<string>? unpublishedPackagePrefixes = null,
         CancellationToken cancellationToken = default)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
+        var hasUnpublishedPrefixes = !includeUnpublished && unpublishedPackagePrefixes is { Count: > 0 };
 
         var query = db.Packages
             .AsNoTracking()
             .Where(p => p.FeedId == feedId);
 
-        if (!includeUnpublished)
+        if (!includeUnpublished && !hasUnpublishedPrefixes)
             query = query.Where(p => p.Versions.Any(v => v.Status == PackageVersionStatus.Published));
 
         if (!string.IsNullOrWhiteSpace(searchQuery))
@@ -153,7 +163,7 @@ public sealed class PackageQueryService(AppDbContext db)
             var term = searchQuery.Trim().ToLowerInvariant();
             query = query.Where(p =>
                 p.Versions.Any(v =>
-                    (includeUnpublished || v.Status == PackageVersionStatus.Published) &&
+                    (includeUnpublished || hasUnpublishedPrefixes || v.Status == PackageVersionStatus.Published) &&
                     (v.SearchText.Contains(term) ||
                      EF.Functions.TrigramsAreSimilar(v.SearchText, term))));
         }
@@ -165,15 +175,34 @@ public sealed class PackageQueryService(AppDbContext db)
         int totalCount;
         List<Guid>? filteredPageIds = null;
 
-        if (allowedPackagePrefixes is not null)
+        if (allowedPackagePrefixes is not null || hasUnpublishedPrefixes)
         {
             var allCandidateIds = await orderedQuery
-                .Select(p => new { p.Id, p.PackageIdentifier })
+                .Select(p => new
+                {
+                    p.Id,
+                    p.PackageIdentifier,
+                    HasPublished = p.Versions.Any(v => v.Status == PackageVersionStatus.Published),
+                })
                 .ToListAsync(cancellationToken);
 
             var permitted = allCandidateIds
-                .Where(p => allowedPackagePrefixes.Any(prefix =>
-                    RbacService.MatchesPackagePrefix(p.PackageIdentifier, prefix)))
+                .Where(p =>
+                {
+                    if (allowedPackagePrefixes is not null &&
+                        !allowedPackagePrefixes.Any(prefix =>
+                            RbacService.MatchesPackagePrefix(p.PackageIdentifier, prefix)))
+                    {
+                        return false;
+                    }
+
+                    if (includeUnpublished || p.HasPublished)
+                        return true;
+
+                    return unpublishedPackagePrefixes is not null &&
+                           unpublishedPackagePrefixes.Any(prefix =>
+                               RbacService.MatchesPackagePrefix(p.PackageIdentifier, prefix));
+                })
                 .ToList();
 
             totalCount = permitted.Count;
@@ -213,7 +242,7 @@ public sealed class PackageQueryService(AppDbContext db)
                 p.DefaultPublisher,
                 p.UpdatedAt,
                 Versions = p.Versions
-                    .Where(v => includeUnpublished || v.Status == PackageVersionStatus.Published)
+                    .Where(v => includeUnpublished || hasUnpublishedPrefixes || v.Status == PackageVersionStatus.Published)
                     .Select(v => new { v.Version, v.Status, v.Tags })
                     .ToList(),
             })
@@ -224,7 +253,16 @@ public sealed class PackageQueryService(AppDbContext db)
 
         var items = rawItems.Select(p =>
         {
-            var latest = p.Versions
+            var canSeeUnpublished = includeUnpublished ||
+                                    (unpublishedPackagePrefixes is not null &&
+                                     unpublishedPackagePrefixes.Any(prefix =>
+                                         RbacService.MatchesPackagePrefix(p.PackageIdentifier, prefix)));
+
+            var visibleVersions = canSeeUnpublished
+                ? p.Versions
+                : p.Versions.Where(v => v.Status == PackageVersionStatus.Published).ToList();
+
+            var latest = visibleVersions
                 .OrderByDescending(v => v.Version, WinGetVersionComparer.Instance)
                 .FirstOrDefault();
 
@@ -235,7 +273,7 @@ public sealed class PackageQueryService(AppDbContext db)
                 p.DefaultPublisher,
                 latest?.Version,
                 latest?.Status,
-                p.Versions.Count,
+                visibleVersions.Count,
                 downloadsByPkg.GetValueOrDefault(p.Id),
                 latest?.Tags ?? [],
                 p.UpdatedAt);
@@ -451,7 +489,9 @@ public sealed class PackageQueryService(AppDbContext db)
                     i.ArpEntries,
                     i.ExpectedReturnCodes,
                     i.ScanStatus,
-                    i.Authenticode)).ToArray());
+                    i.Authenticode,
+                    i.LinkHealthStatus,
+                    i.LastCheckedAt)).ToArray());
     }
 
     private async Task<IQueryable<Package>?> BuildVirtualWinningPackagesQueryAsync(

@@ -15,6 +15,8 @@ type PackageDetail = components["schemas"]["PackageDetailDto"];
 type VersionDetail = components["schemas"]["PackageVersionDetailDto"];
 type InstallerDetail = components["schemas"]["InstallerDetailDto"];
 type FeedSummary = components["schemas"]["FeedSummaryDto"];
+type LinkHealthCheckItem =
+  components["schemas"]["LinkHealthCheckItemResultDto"];
 
 const route = useRoute();
 const router = useRouter();
@@ -22,9 +24,17 @@ const { t, locale } = useI18n();
 const auth = useAuthStore();
 const toast = useToast();
 
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 const feedSlug = computed(() => String(route.params.slug ?? ""));
 const packageId = computed(() =>
-  decodeURIComponent(String(route.params.id ?? "")),
+  safeDecodeURIComponent(String(route.params.id ?? "")),
 );
 
 const feed = ref<FeedSummary | null>(null);
@@ -52,6 +62,24 @@ const availableTargetFeeds = ref<FeedSummary[]>([]);
 const compareVersion = ref("");
 const compareManifestText = ref("");
 const loadingCompare = ref(false);
+
+const checkingLinks = ref(false);
+const verifyLinkHash = ref(false);
+const linkHealthResults = ref<Record<string, LinkHealthCheckItem>>({});
+const linkHealthNotice = ref<{
+  color: "success" | "warning" | "error";
+  text: string;
+} | null>(null);
+
+let pkgReqId = 0;
+let verReqId = 0;
+let compareReqId = 0;
+let permReqId = 0;
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer);
+});
 
 useHead(() => ({
   title: detail.value?.defaultName ?? packageId.value,
@@ -88,6 +116,7 @@ const installerColumns = computed<TableColumn<InstallerDetail>[]>(() => [
   },
   { accessorKey: "switches", header: t("packages.switches") },
   { accessorKey: "installerSha256", header: t("packages.sha256") },
+  { id: "linkHealth", header: t("linkHealth.colStatus") },
 ]);
 
 const compareVersionItems = computed(() => {
@@ -108,6 +137,19 @@ const promoteFeedItems = computed(() =>
       value: f.slug,
     })),
 );
+
+const downloadsSummaryLabel = computed(() => {
+  const count = Number(detail.value?.totalDownloads ?? 0);
+  const formatted = formatNumber(count, locale.value);
+  const rule = new Intl.PluralRules(locale.value).select(count);
+  if (rule === "one") {
+    return t("packages.downloadsOne", { count: formatted });
+  }
+  if (rule === "few") {
+    return t("packages.downloadsFew", { count: formatted });
+  }
+  return t("packages.downloadsMany", { count: formatted });
+});
 
 function statusTone(status: VersionDetail["status"] | null | undefined) {
   if (status === "Published") return "success";
@@ -145,6 +187,28 @@ const canPinVersion = computed(
     packagePermissions.value.includes("package.publish") ||
     packagePermissions.value.includes("feed.manage"),
 );
+const canManageOverlay = computed(() =>
+  packagePermissions.value.includes("mirror.overlay.manage"),
+);
+const canCheckLinks = computed(
+  () =>
+    packagePermissions.value.includes("package.quarantine") ||
+    packagePermissions.value.includes("feed.manage"),
+);
+const canReapplyOverlay = computed(() => {
+  const status = versionDetail.value?.status;
+  if (!status) return false;
+  if (status === "Published") {
+    return packagePermissions.value.includes("package.publish");
+  }
+  if (status === "Quarantined") {
+    return packagePermissions.value.includes("package.quarantine");
+  }
+  return true;
+});
+const hasExternalInstallers = computed(() =>
+  Boolean(versionDetail.value?.installers.some((i) => i.externalUrl)),
+);
 
 function statusLabel(status: VersionDetail["status"] | null | undefined) {
   if (status === "Published") return t("packages.statusPublished");
@@ -155,6 +219,7 @@ function statusLabel(status: VersionDetail["status"] | null | undefined) {
 }
 
 async function loadPackagePermissions(feedId: string, pkgId: string) {
+  const reqId = ++permReqId;
   const userId = auth.session?.userId;
   if (!auth.isAuthenticated || !userId) {
     packagePermissions.value = [];
@@ -164,8 +229,10 @@ async function loadPackagePermissions(feedId: string, pkgId: string) {
     const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
       params: { query: { userId, feedId, packageIdentifier: pkgId } },
     });
+    if (reqId !== permReqId) return;
     packagePermissions.value = data?.effectivePermissions ?? [];
   } catch {
+    if (reqId !== permReqId) return;
     packagePermissions.value = [];
   }
 }
@@ -175,12 +242,25 @@ onMounted(() => {
 });
 
 watch([feedSlug, packageId], () => {
+  pkgReqId++;
+  verReqId++;
+  compareReqId++;
+  permReqId++;
+  detail.value = null;
+  feed.value = null;
+  packagePermissions.value = [];
   selectedVersion.value = null;
   versionDetail.value = null;
+  compareVersion.value = "__none__";
+  compareManifestText.value = "";
+  linkHealthResults.value = {};
+  linkHealthNotice.value = null;
   void loadPackage();
 });
 
-async function loadPackage() {
+async function loadPackage(preserveLinkHealth = false) {
+  const reqId = ++pkgReqId;
+  const previousVersion = selectedVersion.value;
   loading.value = true;
   errorMsg.value = null;
   try {
@@ -197,6 +277,7 @@ async function loadPackage() {
         params: { path: { feedSlug: feedSlug.value } },
       }),
     ]);
+    if (reqId !== pkgReqId) return;
     feed.value = feedRes.data ?? null;
     if (pkgRes.error || !pkgRes.data) {
       errorMsg.value = formatApiError(pkgRes.error, t("packages.notFound"));
@@ -214,17 +295,29 @@ async function loadPackage() {
       selectedVersion.value = first;
     }
     if (selectedVersion.value) {
-      await loadVersion(selectedVersion.value);
+      await loadVersion(
+        selectedVersion.value,
+        preserveLinkHealth && selectedVersion.value === previousVersion,
+      );
     }
+  } catch (err) {
+    if (reqId !== pkgReqId) return;
+    errorMsg.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
-    loading.value = false;
+    if (reqId === pkgReqId) loading.value = false;
   }
 }
 
-async function loadVersion(version: string) {
+async function loadVersion(version: string, preserveLinkHealth = false) {
+  const reqId = ++verReqId;
   selectedVersion.value = version;
   compareVersion.value = "__none__";
   compareManifestText.value = "";
+  if (!preserveLinkHealth) {
+    linkHealthResults.value = {};
+    linkHealthNotice.value = null;
+  }
   loadingVersion.value = true;
   try {
     const { data, error } = await apiClient.GET(
@@ -239,13 +332,20 @@ async function loadVersion(version: string) {
         },
       },
     );
+    if (reqId !== verReqId) return;
     if (error || !data) {
+      versionDetail.value = null;
       errorMsg.value = formatApiError(error);
       return;
     }
     versionDetail.value = data;
+  } catch (err) {
+    if (reqId !== verReqId) return;
+    versionDetail.value = null;
+    errorMsg.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
-    loadingVersion.value = false;
+    if (reqId === verReqId) loadingVersion.value = false;
   }
 }
 
@@ -277,6 +377,9 @@ async function approveVersion() {
       color: "success",
     });
     await loadPackage();
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
     mutating.value = false;
   }
@@ -321,6 +424,9 @@ async function quarantineVersion() {
       color: "warning",
     });
     await loadPackage();
+  } catch (err) {
+    quarantineError.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
     mutating.value = false;
   }
@@ -360,19 +466,66 @@ async function confirmDeleteVersion() {
     if (!detail.value || detail.value.versions.length === 0) {
       await router.push(`/feeds/${feedSlug.value}`);
     }
+  } catch (err) {
+    deleteVersionOpen.value = false;
+    errorMsg.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
     mutating.value = false;
   }
 }
 
+const promoteTargetCanPromote = ref(true);
+let promotePermReqId = 0;
+
+async function checkPromoteTargetPermission(slug: string) {
+  const reqId = ++promotePermReqId;
+  const userId = auth.session?.userId;
+  const target = availableTargetFeeds.value.find((f) => f.slug === slug);
+  if (!slug || !target || !auth.isAuthenticated || !userId) {
+    promoteTargetCanPromote.value = false;
+    return;
+  }
+  try {
+    const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
+      params: { query: { userId, feedId: target.id } },
+    });
+    if (reqId !== promotePermReqId) return;
+    promoteTargetCanPromote.value =
+      data?.effectivePermissions?.includes("package.promote") ?? false;
+  } catch {
+    if (reqId !== promotePermReqId) return;
+    promoteTargetCanPromote.value = true;
+  }
+}
+
+watch(promoteTargetSlug, (slug) => {
+  if (slug && promoteOpen.value) {
+    void checkPromoteTargetPermission(slug);
+  }
+});
+
 async function openPromoteModal() {
   promoteError.value = null;
   promoteComment.value = "";
+  promoteTargetCanPromote.value = true;
   promoteOpen.value = true;
-  const { data } = await apiClient.GET("/api/v1/feeds");
-  availableTargetFeeds.value = data ?? [];
-  const first = promoteFeedItems.value[0]?.value ?? "";
-  promoteTargetSlug.value = first;
+  try {
+    const { data, error } = await apiClient.GET("/api/v1/feeds");
+    if (error) {
+      promoteError.value = formatApiError(error, t("feeds.loadFailed"));
+      return;
+    }
+    availableTargetFeeds.value = data ?? [];
+    const first = promoteFeedItems.value[0]?.value ?? "";
+    promoteTargetSlug.value = first;
+    if (first) {
+      void checkPromoteTargetPermission(first);
+    }
+  } catch (err) {
+    promoteError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
+  }
 }
 
 async function handlePromote() {
@@ -404,11 +557,14 @@ async function handlePromote() {
     toast.add({
       title: t("packages.promotedToast", {
         feed: promoteTargetSlug.value,
-        status: data.status,
+        status: statusLabel(data.status),
       }),
       icon: "i-lucide-arrow-up-right",
       color: "success",
     });
+  } catch (err) {
+    promoteError.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
     mutating.value = false;
   }
@@ -438,12 +594,16 @@ async function togglePin() {
     }
     versionDetail.value = data;
     await loadPackage();
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : t("packages.notFound");
   } finally {
     mutating.value = false;
   }
 }
 
 watch(compareVersion, async (ver) => {
+  const reqId = ++compareReqId;
   if (!ver || ver === "__none__") {
     compareManifestText.value = "";
     return;
@@ -462,13 +622,106 @@ watch(compareVersion, async (ver) => {
         },
       },
     );
+    if (reqId !== compareReqId) return;
     compareManifestText.value = data
       ? JSON.stringify(data.manifest, null, 2)
       : "";
+  } catch {
+    if (reqId !== compareReqId) return;
+    compareManifestText.value = "";
   } finally {
-    loadingCompare.value = false;
+    if (reqId === compareReqId) loadingCompare.value = false;
   }
 });
+
+async function handleCheckLinks() {
+  if (!selectedVersion.value) return;
+  checkingLinks.value = true;
+  linkHealthNotice.value = null;
+  errorMsg.value = null;
+  try {
+    const { data, error } = await apiClient.POST(
+      "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/versions/{version}/check-links",
+      {
+        params: {
+          path: {
+            feedSlug: feedSlug.value,
+            packageIdentifier: packageId.value,
+            version: selectedVersion.value,
+          },
+        },
+        body: { verifyHash: verifyLinkHash.value },
+      },
+    );
+    if (error || !data) {
+      errorMsg.value = formatApiError(error, t("linkHealth.checkFailed"));
+      return;
+    }
+    const map: Record<string, LinkHealthCheckItem> = {};
+    for (const item of data.items) {
+      map[item.installerId] = item;
+    }
+    linkHealthResults.value = map;
+    const hasDriftOrBroken =
+      Number(data.brokenCount) > 0 || Number(data.hashDriftCount) > 0;
+    linkHealthNotice.value = {
+      color:
+        Number(data.hashDriftCount) > 0
+          ? "error"
+          : Number(data.brokenCount) > 0
+            ? "warning"
+            : "success",
+      text: t("linkHealth.checkSummary", {
+        checked: data.checkedCount,
+        healthy: data.healthyCount,
+        broken: data.brokenCount,
+        drift: data.hashDriftCount,
+      }),
+    };
+    if (Number(data.autoQuarantinedCount) > 0) {
+      const quarantinedCount = Number(data.autoQuarantinedCount);
+      toast.add({
+        title: t(
+          "linkHealth.autoQuarantinedToast",
+          { count: quarantinedCount },
+          quarantinedCount,
+        ),
+        icon: "i-lucide-shield-alert",
+        color: "error",
+      });
+      await loadPackage(true);
+    } else if (hasDriftOrBroken) {
+      toast.add({
+        title: linkHealthNotice.value.text,
+        icon: "i-lucide-link-2-off",
+        color: linkHealthNotice.value.color,
+      });
+    }
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : t("linkHealth.checkFailed");
+  } finally {
+    checkingLinks.value = false;
+  }
+}
+
+function linkHealthTone(
+  status: LinkHealthCheckItem["currentStatus"] | null | undefined,
+) {
+  if (status === "Healthy") return "success";
+  if (status === "Broken") return "error";
+  if (status === "HashDrift") return "warning";
+  return "neutral";
+}
+
+function linkHealthLabel(
+  status: LinkHealthCheckItem["currentStatus"] | null | undefined,
+) {
+  if (status === "Healthy") return t("linkHealth.statusHealthy");
+  if (status === "Broken") return t("linkHealth.statusBroken");
+  if (status === "HashDrift") return t("linkHealth.statusHashDrift");
+  return t("linkHealth.statusUnknown");
+}
 
 async function copyText(text: string, markCmd = false) {
   const ok = await copyToClipboard(text);
@@ -481,8 +734,10 @@ async function copyText(text: string, markCmd = false) {
   });
   if (ok && markCmd) {
     copiedCmd.value = true;
-    setTimeout(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       copiedCmd.value = false;
+      copyTimer = null;
     }, 1500);
   }
 }
@@ -539,17 +794,22 @@ async function copyText(text: string, markCmd = false) {
               "
               :disabled="!isSelfApprovalBlocked"
             >
-              <UButton
-                size="sm"
-                color="success"
-                variant="soft"
-                icon="i-lucide-check"
-                :loading="mutating"
-                :disabled="mutating || isSelfApprovalBlocked"
-                @click="approveVersion"
+              <span
+                class="inline-flex"
+                :tabindex="isSelfApprovalBlocked ? 0 : undefined"
               >
-                {{ t("packages.approve") }}
-              </UButton>
+                <UButton
+                  size="sm"
+                  color="success"
+                  variant="soft"
+                  icon="i-lucide-check"
+                  :loading="mutating"
+                  :disabled="mutating || isSelfApprovalBlocked"
+                  @click="approveVersion"
+                >
+                  {{ t("packages.approve") }}
+                </UButton>
+              </span>
             </UTooltip>
             <UButton
               v-if="versionDetail.status !== 'Quarantined' && canQuarantine"
@@ -672,8 +932,7 @@ async function copyText(text: string, markCmd = false) {
                     </template>
                     <span class="text-dimmed">·</span>
                     <span class="tabular-nums">
-                      {{ formatNumber(detail.totalDownloads, locale) }}
-                      {{ t("packages.downloads").toLowerCase() }}
+                      {{ downloadsSummaryLabel }}
                     </span>
                   </div>
                   <p
@@ -734,6 +993,9 @@ async function copyText(text: string, markCmd = false) {
                         <UIcon
                           v-if="ver.isPinned"
                           name="i-lucide-pin"
+                          role="img"
+                          :aria-label="t('packages.pinnedBadge')"
+                          :title="t('packages.pinnedBadge')"
                           class="size-3 shrink-0 text-primary"
                         />
                       </div>
@@ -810,11 +1072,45 @@ async function copyText(text: string, markCmd = false) {
                           :label="statusLabel(versionDetail.status)"
                         />
                       </div>
-                      <span class="font-mono text-xs text-muted tabular-nums">
-                        {{ versionDetail.installers.length }}
-                      </span>
+                      <div class="flex flex-wrap items-center gap-3">
+                        <template
+                          v-if="
+                            !isVirtualFeed &&
+                            hasExternalInstallers &&
+                            canCheckLinks
+                          "
+                        >
+                          <USwitch
+                            v-model="verifyLinkHash"
+                            size="xs"
+                            :label="t('linkHealth.verifyHash')"
+                          />
+                          <UButton
+                            size="xs"
+                            variant="soft"
+                            color="neutral"
+                            icon="i-lucide-activity"
+                            :loading="checkingLinks"
+                            @click="handleCheckLinks"
+                          >
+                            {{ t("linkHealth.checkNow") }}
+                          </UButton>
+                        </template>
+                        <span class="font-mono text-xs text-muted tabular-nums">
+                          {{ versionDetail.installers.length }}
+                        </span>
+                      </div>
                     </div>
                   </template>
+
+                  <UAlert
+                    v-if="linkHealthNotice"
+                    :color="linkHealthNotice.color"
+                    variant="subtle"
+                    icon="i-lucide-activity"
+                    :description="linkHealthNotice.text"
+                    class="m-3"
+                  />
 
                   <UTable
                     :data="versionDetail.installers"
@@ -857,7 +1153,7 @@ async function copyText(text: string, markCmd = false) {
                         :label="
                           row.original.authenticode.isCryptographicallyValid
                             ? row.original.authenticode.isPostQuantum
-                              ? `${t('packages.authSignedValid')} (PQC)`
+                              ? `${t('packages.authSignedValid')} (${t('packages.pqcSuffix')})`
                               : t('packages.authSignedValid')
                             : t('packages.authSignedInvalid')
                         "
@@ -873,7 +1169,8 @@ async function copyText(text: string, markCmd = false) {
                     <template #sizeBytes-cell="{ row }">
                       <span class="font-mono text-xs text-default tabular-nums">
                         {{
-                          row.original.sizeBytes
+                          row.original.sizeBytes !== null &&
+                          row.original.sizeBytes !== undefined
                             ? formatBytes(row.original.sizeBytes)
                             : t("common.external")
                         }}
@@ -900,6 +1197,53 @@ async function copyText(text: string, markCmd = false) {
                           @click="copyText(row.original.installerSha256)"
                         />
                       </div>
+                    </template>
+
+                    <template #linkHealth-cell="{ row }">
+                      <template v-if="!row.original.externalUrl">
+                        <span class="font-mono text-xs text-dimmed">
+                          {{ t("linkHealth.hostedBlob") }}
+                        </span>
+                      </template>
+                      <template v-else-if="linkHealthResults[row.original.id]">
+                        <StatusDot
+                          :tone="
+                            linkHealthTone(
+                              linkHealthResults[row.original.id]!.currentStatus,
+                            )
+                          "
+                          :label="
+                            linkHealthResults[row.original.id]!.hashVerified
+                              ? `${linkHealthLabel(linkHealthResults[row.original.id]!.currentStatus)} (${t('linkHealth.sha256VerifiedSuffix')})`
+                              : linkHealthLabel(
+                                  linkHealthResults[row.original.id]!
+                                    .currentStatus,
+                                )
+                          "
+                          :title="
+                            linkHealthResults[row.original.id]!.detail ??
+                            undefined
+                          "
+                        />
+                      </template>
+                      <template v-else>
+                        <StatusDot
+                          :tone="linkHealthTone(row.original.linkHealthStatus)"
+                          :label="
+                            linkHealthLabel(row.original.linkHealthStatus)
+                          "
+                          :title="
+                            row.original.lastCheckedAt
+                              ? t('linkHealth.lastCheckedTitle', {
+                                  date: formatShortDate(
+                                    row.original.lastCheckedAt,
+                                    locale,
+                                  ),
+                                })
+                              : undefined
+                          "
+                        />
+                      </template>
                     </template>
                   </UTable>
                 </UCard>
@@ -951,6 +1295,19 @@ async function copyText(text: string, markCmd = false) {
                     class="max-h-96 overflow-auto bg-muted p-4 font-mono text-xs leading-relaxed text-default"
                     >{{ prettyManifest }}</pre>
                 </UCard>
+
+                <PackagesCorporateOverlayEditor
+                  v-if="
+                    auth.isAuthenticated && !isVirtualFeed && canManageOverlay
+                  "
+                  :feed-slug="feedSlug"
+                  :package-identifier="packageId"
+                  :selected-version="selectedVersion"
+                  :is-immutable="Boolean(feed?.isImmutable)"
+                  :published-at="versionDetail.publishedAt"
+                  :can-reapply="canReapplyOverlay"
+                  @reapplied="loadPackage"
+                />
               </div>
             </div>
           </template>
@@ -984,6 +1341,13 @@ async function copyText(text: string, markCmd = false) {
                   class="w-full"
                 />
               </UFormField>
+              <UAlert
+                v-if="promoteTargetSlug && !promoteTargetCanPromote"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-lock"
+                :description="t('packages.missingPromotePermission')"
+              />
               <UFormField :label="t('packages.promoteComment')">
                 <UTextarea v-model="promoteComment" :rows="2" class="w-full" />
               </UFormField>
@@ -1003,7 +1367,7 @@ async function copyText(text: string, markCmd = false) {
               type="submit"
               form="promote-version-form"
               :loading="mutating"
-              :disabled="!promoteTargetSlug"
+              :disabled="!promoteTargetSlug || !promoteTargetCanPromote"
             >
               {{ t("packages.promote") }}
             </UButton>

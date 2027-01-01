@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261229011314_AddPhase2GovernanceAndAuditCheckpoints";
+    public override string LastMigrationId => "20270101014108_AddPhase3AuditFollowUps";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -387,6 +387,76 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("feed_tokens");
             });
 
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.GitOpsRepository", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasDefaultValueSql("uuidv7()");
+
+                b.Property<bool>("AutoPublish")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("Branch")
+                    .IsRequired()
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("EncryptedAccessToken")
+                    .HasColumnType("text");
+
+                b.Property<string>("EncryptedWebhookSecret")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<Guid>("FeedId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("LastCommitSha")
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)");
+
+                b.Property<string>("LastStatus")
+                    .HasMaxLength(1024)
+                    .HasColumnType("character varying(1024)");
+
+                b.Property<DateTimeOffset?>("LastSyncedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("ManifestsPath")
+                    .IsRequired()
+                    .HasMaxLength(512)
+                    .HasColumnType("character varying(512)");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(128)
+                    .HasColumnType("citext");
+
+                b.Property<string>("Provider")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("RepositoryUrl")
+                    .IsRequired()
+                    .HasMaxLength(1024)
+                    .HasColumnType("character varying(1024)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("FeedId", "Name")
+                    .IsUnique();
+
+                b.ToTable("gitops_repositories");
+            });
+
         modelBuilder.Entity("WingKitty.Core.Data.Entities.Group", b =>
             {
                 b.Property<Guid>("Id")
@@ -624,6 +694,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("BlobSha256");
+
+                b.HasIndex("LastCheckedAt")
+                    .HasFilter("\"BlobSha256\" IS NULL AND \"ExternalUrl\" IS NOT NULL");
 
                 b.HasIndex("PackageFamilyName");
 
@@ -1002,6 +1075,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("role_bindings", t =>
                     {
+                        t.HasCheckConstraint("ck_role_bindings_scope_consistency", "(\"ScopeType\" = 'Global' AND \"FeedId\" IS NULL AND \"PackagePrefix\" IS NULL) OR (\"ScopeType\" = 'Feed' AND \"FeedId\" IS NOT NULL AND \"PackagePrefix\" IS NULL) OR (\"ScopeType\" = 'PackagePrefix' AND \"FeedId\" IS NOT NULL AND \"PackagePrefix\" IS NOT NULL AND btrim(\"PackagePrefix\") <> '')");
+
                         t.HasCheckConstraint("ck_role_bindings_subject_xor", "(\"UserId\" IS NOT NULL AND \"GroupId\" IS NULL) OR (\"UserId\" IS NULL AND \"GroupId\" IS NOT NULL)");
                     });
             });
@@ -1119,6 +1194,124 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("ExpiresAt");
 
                 b.ToTable("upload_sessions");
+            });
+
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.UpstreamCatalogEntry", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasDefaultValueSql("uuidv7()");
+
+                b.PrimitiveCollection<string[]>("Commands")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.Property<string>("LatestVersion")
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)");
+
+                b.Property<string>("Moniker")
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("PackageIdentifier")
+                    .IsRequired()
+                    .HasMaxLength(128)
+                    .HasColumnType("citext");
+
+                b.Property<string>("Publisher")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("SearchText")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("SourceName")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTimeOffset>("SyncedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.PrimitiveCollection<string[]>("Tags")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.PrimitiveCollection<string[]>("Versions")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.HasKey("Id");
+
+                var index = b.HasIndex("Commands");
+
+                NpgsqlIndexBuilderExtensions.HasMethod(index, "gin");
+
+                var index0 = b.HasIndex("SearchText");
+
+                NpgsqlIndexBuilderExtensions.HasMethod(index0, "gin");
+                NpgsqlIndexBuilderExtensions.HasOperators(index0, new[] { "gin_trgm_ops" });
+
+                var index1 = b.HasIndex("Tags");
+
+                NpgsqlIndexBuilderExtensions.HasMethod(index1, "gin");
+
+                b.HasIndex("SourceName", "PackageIdentifier")
+                    .IsUnique();
+
+                b.ToTable("upstream_catalog_entries");
+            });
+
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.UpstreamSyncState", b =>
+            {
+                b.Property<string>("SourceName")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<string>("ETag")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<DateTimeOffset?>("LastAttemptedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("LastError")
+                    .HasMaxLength(2048)
+                    .HasColumnType("character varying(2048)");
+
+                b.Property<string>("LastModifiedHeader")
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)");
+
+                b.Property<DateTimeOffset?>("LastSucceededAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LockToken")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("LockedUntil")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("PackageCount")
+                    .HasColumnType("integer");
+
+                b.Property<string>("SourceUrl")
+                    .IsRequired()
+                    .HasMaxLength(1024)
+                    .HasColumnType("character varying(1024)");
+
+                b.HasKey("SourceName");
+
+                b.ToTable("upstream_sync_states");
             });
 
         modelBuilder.Entity("WingKitty.Core.Data.Entities.UpstreamWatcher", b =>
@@ -1438,6 +1631,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
             {
                 b.HasOne("WingKitty.Core.Data.Entities.Feed", "Feed")
                     .WithMany("Tokens")
+                    .HasForeignKey("FeedId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Feed");
+            });
+
+        modelBuilder.Entity("WingKitty.Core.Data.Entities.GitOpsRepository", b =>
+            {
+                b.HasOne("WingKitty.Core.Data.Entities.Feed", "Feed")
+                    .WithMany()
                     .HasForeignKey("FeedId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();

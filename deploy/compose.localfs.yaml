@@ -20,6 +20,7 @@ services:
       WingKitty__Storage__DeliveryMode: "Proxied"
       WingKitty__Security__SecretsDir: "/run/secrets"
       WingKitty__Network__AirGap: "${WINGKITTY_AIRGAP:-false}"
+      WingKitty__Upstream__AllowPrivateNetworkUrls: "${WINGKITTY_ALLOW_PRIVATE_UPSTREAM:-false}"
     volumes:
       - wingkitty_blobs:/var/lib/wingkitty/blobs
     healthcheck:
