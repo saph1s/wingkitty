@@ -426,7 +426,7 @@ public sealed class PackageLifecycleService(
              """,
             cancellationToken);
 
-    private static bool WasEverPublished(PackageVersion entity) =>
+    internal static bool WasEverPublished(PackageVersion entity) =>
         entity.PublishedAt.HasValue ||
         entity.Status is PackageVersionStatus.Published or PackageVersionStatus.Quarantined;
 
