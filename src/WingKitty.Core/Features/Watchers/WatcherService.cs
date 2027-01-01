@@ -622,7 +622,7 @@ public sealed partial class WatcherService(
 
         foreach (var asset in assets)
         {
-            var apiUrl = provider == UpstreamKind.GitHub ? GitHubReleaseProvider.GetApiUrl(asset) : null;
+            var apiUrl = provider == UpstreamKind.GitHub ? asset.ApiUrl : null;
             var useApiUrl = !string.IsNullOrEmpty(validatedSecret) &&
                             provider == UpstreamKind.GitHub &&
                             !string.IsNullOrWhiteSpace(apiUrl) &&

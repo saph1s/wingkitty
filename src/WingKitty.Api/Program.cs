@@ -104,7 +104,14 @@ builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
     foreach (var cidr in options.Network.KnownProxyNetworks.Where(c => !string.IsNullOrWhiteSpace(c)))
     {
         if (IPNetwork.TryParse(cidr.Trim(), out var network))
+        {
             forwarded.KnownIPNetworks.Add(network);
+        }
+        else
+        {
+            LogManager.GetCurrentClassLogger().Warn(
+                "Ignoring invalid CIDR entry '{Cidr}' in WingKitty:Network:KnownProxyNetworks.", cidr.Trim());
+        }
     }
 });
 
@@ -118,10 +125,12 @@ builder.Services.AddRateLimiter(limiter =>
         var path = ctx.HttpContext.Request.Path;
         var message = path.StartsWithSegments("/api/v1/gitops/webhooks", StringComparison.OrdinalIgnoreCase)
             ? "Too many webhook requests. Please wait and try again."
-            : path.StartsWithSegments("/api/v1/link-health", StringComparison.OrdinalIgnoreCase) ||
-              (path.Value?.EndsWith("/check-links", StringComparison.OrdinalIgnoreCase) ?? false)
-                ? "Too many link health check requests. Please wait and try again."
-                : "Too many authentication attempts. Please wait and try again.";
+            : path.StartsWithSegments("/api/v1/watchers/test-regex", StringComparison.OrdinalIgnoreCase)
+                ? "Too many regex test requests. Please wait and try again."
+                : path.StartsWithSegments("/api/v1/link-health", StringComparison.OrdinalIgnoreCase) ||
+                  (path.Value?.EndsWith("/check-links", StringComparison.OrdinalIgnoreCase) ?? false)
+                    ? "Too many link health check requests. Please wait and try again."
+                    : "Too many authentication attempts. Please wait and try again.";
         await ctx.HttpContext.Response.WriteAsJsonAsync(
             new ApiErrorResponse(
                 "rate_limited",
@@ -149,6 +158,20 @@ builder.Services.AddRateLimiter(limiter =>
         return RateLimitPartition.GetFixedWindowLimiter($"wh:{ip}", _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = 30,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true,
+        });
+    });
+
+    limiter.AddPolicy("watcher-test", httpContext =>
+    {
+        var key = httpContext.User.GetUserId()?.ToString("D")
+                  ?? httpContext.Connection.RemoteIpAddress?.ToString()
+                  ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter($"wt:{key}", _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0,
             AutoReplenishment = true,

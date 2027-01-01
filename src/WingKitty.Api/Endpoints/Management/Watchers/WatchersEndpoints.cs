@@ -34,15 +34,15 @@ public sealed class WatchersEndpoints : IEndpointModule
 {
     public void MapEndpoints(IEndpointRouteBuilder app)
     {
-        // Note: Total regex evaluation time is bounded to 2s in WatcherService.TestRegexAsync.
-        // Do not attach an undefined rate-limiter policy name here; wire a dedicated policy in Program.cs if desired.
         app.MapPost("/api/v1/watchers/test-regex", TestRegexAsync)
+            .RequireRateLimiting("watcher-test")
             .WithTags("Watchers")
             .WithName("TestWatcherRegex")
             .Produces<TestWatcherRegexResultDto>(StatusCodes.Status200OK)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status401Unauthorized)
-            .Produces<ApiErrorResponse>(StatusCodes.Status403Forbidden);
+            .Produces<ApiErrorResponse>(StatusCodes.Status403Forbidden)
+            .Produces<ApiErrorResponse>(StatusCodes.Status429TooManyRequests);
 
         var group = app.MapGroup("/api/v1/feeds/{feedSlug}/watchers")
             .WithTags("Watchers");

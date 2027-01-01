@@ -285,7 +285,7 @@ public sealed class WatcherTests
         Assert.Equal("good.msi", ghParsed[0].Assets[0].Name);
         Assert.Equal(
             "https://api.github.com/repos/contoso/app/releases/assets/42",
-            GitHubReleaseProvider.GetApiUrl(ghParsed[0].Assets[0]));
+            ghParsed[0].Assets[0].ApiUrl);
 
         const string glJson = """
                               [

@@ -212,6 +212,95 @@ public sealed partial class GitOpsSyncService(
         RepoLocks.TryRemove(repositoryId, out _);
     }
 
+    public async Task<(GitOpsWebhookWorkItem? WorkItem, GitOpsSyncResultDto ImmediateResult)> PrepareWebhookAsync(
+        Guid repositoryId,
+        ReadOnlyMemory<byte> rawBodyBytes,
+        string? hubSignature256,
+        string? gitlabToken,
+        string? githubEvent,
+        string? gitlabEvent,
+        CancellationToken cancellationToken = default)
+    {
+        var repo = await db.GitOpsRepositories
+            .Include(r => r.Feed)
+            .FirstOrDefaultAsync(r => r.Id == repositoryId, cancellationToken);
+        if (repo is null)
+            throw new UnauthorizedAccessException("Invalid GitOps webhook signature or token.");
+
+        var webhookSecret = await envelopeEncryptor.DecryptStringAsync(
+            repo.EncryptedWebhookSecret, WebhookSecretPurpose, cancellationToken);
+
+        if (!GitOpsWebhookVerifier.VerifySignature(
+                repo.Provider, webhookSecret, rawBodyBytes.Span, hubSignature256, gitlabToken))
+        {
+            throw new UnauthorizedAccessException("Invalid GitOps webhook signature or token.");
+        }
+
+        if (!repo.Enabled)
+            return (null, new GitOpsSyncResultDto(repo.Id, true, null, 0, 0, 0, ["GitOps repository is disabled."]));
+
+        if (!GitOpsWebhookVerifier.IsPushEvent(repo.Provider, githubEvent, gitlabEvent))
+            return (null, new GitOpsSyncResultDto(repo.Id, true, null, 0, 0, 0, ["Ignored non-push webhook event."]));
+
+        var payload = GitOpsWebhookVerifier.ParsePushPayload(rawBodyBytes);
+        if (string.IsNullOrWhiteSpace(payload.Branch))
+        {
+            return (null, new GitOpsSyncResultDto(
+                repo.Id, true, payload.CommitSha, 0, 0, 0, ["Ignored webhook event without a branch ref."]));
+        }
+
+        if (!payload.Branch.Equals(repo.Branch, StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, new GitOpsSyncResultDto(
+                repo.Id,
+                true,
+                payload.CommitSha,
+                0,
+                0,
+                0,
+                [$"Ignored push to branch '{payload.Branch}' (tracking '{repo.Branch}')."]));
+        }
+
+        if (!string.IsNullOrWhiteSpace(payload.CommitSha) &&
+            string.Equals(payload.CommitSha, repo.LastCommitSha, StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, new GitOpsSyncResultDto(
+                repo.Id, true, payload.CommitSha, 0, 0, 0, ["Duplicate commit delivery ignored."]));
+        }
+
+        if (payload.ChangedYamlPaths.Count == 0)
+        {
+            return (null, new GitOpsSyncResultDto(
+                repo.Id, true, payload.CommitSha, 0, 0, 0, ["No YAML manifest changes in push event."]));
+        }
+
+        return (
+            new GitOpsWebhookWorkItem(repo.Id, payload.CommitSha, payload.ChangedYamlPaths),
+            new GitOpsSyncResultDto(repo.Id, true, payload.CommitSha, 0, 0, 0, ["Webhook accepted for background sync."]));
+    }
+
+    public async Task<GitOpsSyncResultDto> ExecuteQueuedWebhookSyncAsync(
+        Guid repositoryId,
+        string? commitSha,
+        IReadOnlyList<string> changedYamlPaths,
+        CancellationToken cancellationToken = default)
+    {
+        var repo = await db.GitOpsRepositories
+            .Include(r => r.Feed)
+            .FirstOrDefaultAsync(r => r.Id == repositoryId, cancellationToken);
+        if (repo is null || !repo.Enabled)
+            return new GitOpsSyncResultDto(repositoryId, true, commitSha, 0, 0, 0, ["GitOps repository is disabled."]);
+
+        return await SyncRepositoryCoreAsync(
+            repo,
+            commitSha,
+            changedYamlPaths,
+            actorUserId: null,
+            canPublishPackageAsync: (_, _) => Task.FromResult(repo.AutoPublish && !repo.Feed.RequireFourEyesApproval),
+            isAnonymousWebhook: true,
+            cancellationToken);
+    }
+
     public async Task<GitOpsSyncResultDto> HandleWebhookAsync(
         Guid repositoryId,
         ReadOnlyMemory<byte> rawBodyBytes,

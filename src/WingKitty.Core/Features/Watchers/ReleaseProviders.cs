@@ -1,5 +1,4 @@
 using System.Net.Http.Headers;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using WingKitty.Core.Data.Enums;
@@ -74,12 +73,8 @@ public sealed class GitHubReleaseProvider(
     IOptions<WingKittyOptions> optionsAccessor) : IReleaseProvider
 {
     private const long MaxResponseBytes = 4L * 1024 * 1024;
-    private static readonly ConditionalWeakTable<ReleaseAssetInfo, string> AssetApiUrls = new();
 
     public UpstreamKind Provider => UpstreamKind.GitHub;
-
-    internal static string? GetApiUrl(ReleaseAssetInfo asset) =>
-        AssetApiUrls.TryGetValue(asset, out var apiUrl) ? apiUrl : null;
 
     public async Task<IReadOnlyList<UpstreamReleaseInfo>> ListReleasesAsync(
         string sourceUrl,
@@ -269,13 +264,11 @@ public sealed class GitHubReleaseProvider(
 
             long? size = asset.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : null;
             var contentType = GetString(asset, "content_type");
-            var info = new ReleaseAssetInfo(name, url, size, contentType);
-
             var apiUrl = GetString(asset, "url");
-            if (!string.IsNullOrWhiteSpace(apiUrl) && ReleaseProviderHelpers.IsHttpOrHttpsUrl(apiUrl))
-                AssetApiUrls.AddOrUpdate(info, apiUrl);
-
-            assets.Add(info);
+            var safeApiUrl = !string.IsNullOrWhiteSpace(apiUrl) && ReleaseProviderHelpers.IsHttpOrHttpsUrl(apiUrl)
+                ? apiUrl
+                : null;
+            assets.Add(new ReleaseAssetInfo(name, url, size, contentType, safeApiUrl));
         }
 
         return assets;

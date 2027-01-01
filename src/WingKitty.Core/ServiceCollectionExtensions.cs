@@ -56,7 +56,9 @@ public static class ServiceCollectionExtensions
             bool enableBackgroundJobs = true)
         {
             services.TryAddSingleton(TimeProvider.System);
-            services.Configure<WingKittyOptions>(configuration.GetSection(WingKittyOptions.SectionName));
+            services.AddSingleton<IValidateOptions<WingKittyOptions>, WingKittyOptionsValidator>();
+            services.AddOptionsWithValidateOnStart<WingKittyOptions>()
+                .Bind(configuration.GetSection(WingKittyOptions.SectionName));
 
             services.AddHybridCache(cache =>
             {
@@ -184,10 +186,12 @@ public static class ServiceCollectionExtensions
             services.AddScoped<NotificationDispatcher>();
             services.AddScoped<NotificationRuleService>();
             services.AddSingleton<NotificationDispatchChannel>();
+            services.AddSingleton<GitOpsWebhookChannel>();
 
             if (enableBackgroundJobs)
             {
                 services.AddHostedService<NotificationBackgroundWorker>();
+                services.AddHostedService<GitOpsWebhookWorker>();
 
                 services.AddQuartz(q =>
                 {

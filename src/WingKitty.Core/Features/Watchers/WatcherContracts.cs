@@ -7,7 +7,8 @@ public sealed record ReleaseAssetInfo(
     string Name,
     string DownloadUrl,
     long? SizeBytes,
-    string? ContentType);
+    string? ContentType,
+    string? ApiUrl = null);
 
 public sealed record UpstreamReleaseInfo(
     string TagName,

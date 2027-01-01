@@ -75,11 +75,13 @@ public sealed partial class GitOpsEndpoints : IEndpointModule
             .AllowAnonymous()
             .RequireRateLimiting("webhook")
             .Produces<GitOpsSyncResultDto>(StatusCodes.Status200OK)
+            .Produces<GitOpsSyncResultDto>(StatusCodes.Status202Accepted)
             .Produces<ApiErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ApiErrorResponse>(StatusCodes.Status403Forbidden)
             .Produces<ApiErrorResponse>(StatusCodes.Status409Conflict)
             .Produces<ApiErrorResponse>(StatusCodes.Status413PayloadTooLarge)
-            .Produces<ApiErrorResponse>(StatusCodes.Status429TooManyRequests);
+            .Produces<ApiErrorResponse>(StatusCodes.Status429TooManyRequests)
+            .Produces<ApiErrorResponse>(StatusCodes.Status503ServiceUnavailable);
     }
 
     private static async Task<IResult> ListAsync(
@@ -289,6 +291,7 @@ public sealed partial class GitOpsEndpoints : IEndpointModule
         Guid repoId,
         HttpContext httpContext,
         GitOpsSyncService gitOps,
+        GitOpsWebhookChannel webhookQueue,
         ILogger<GitOpsEndpoints> logger,
         CancellationToken ct)
     {
@@ -319,12 +322,31 @@ public sealed partial class GitOpsEndpoints : IEndpointModule
         var gitlabToken = httpContext.Request.Headers["X-Gitlab-Token"].FirstOrDefault();
         var githubEvent = httpContext.Request.Headers["X-GitHub-Event"].FirstOrDefault();
         var gitlabEvent = httpContext.Request.Headers["X-Gitlab-Event"].FirstOrDefault();
+        var deliveryId = httpContext.Request.Headers["X-GitHub-Delivery"].FirstOrDefault();
 
         try
         {
-            var result = await gitOps.HandleWebhookAsync(
+            var (workItem, immediateResult) = await gitOps.PrepareWebhookAsync(
                 repoId, bodyBytes, hubSig, gitlabToken, githubEvent, gitlabEvent, ct);
-            return Results.Ok(result);
+
+            if (workItem is null)
+                return Results.Ok(immediateResult);
+
+            if (!webhookQueue.TryRegisterDelivery(repoId, deliveryId))
+            {
+                return Results.Ok(new GitOpsSyncResultDto(
+                    repoId, true, workItem.CommitSha, 0, 0, 0, ["Duplicate webhook delivery ignored."]));
+            }
+
+            if (!webhookQueue.TryEnqueue(workItem))
+            {
+                return Results.Json(
+                    new ApiErrorResponse("queue_full", "GitOps webhook queue is full. Please retry shortly.", null,
+                        httpContext.TraceIdentifier),
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            return Results.Accepted(value: immediateResult);
         }
         catch (UnauthorizedAccessException)
         {
