@@ -12,6 +12,8 @@ public static class NotificationEventTypes
     public const string PackageQuarantined = "package.quarantined";
     public const string PackageDeleted = "package.deleted";
     public const string FeedTokenRotated = "feed.token_rotated";
+    public const string PackageLinkBroken = "package.link_broken";
+    public const string PackageHashDrift = "package.hash_drift";
     public const string NotificationTest = "notification.test";
 
     public static IReadOnlyList<string> All { get; } =
@@ -24,6 +26,8 @@ public static class NotificationEventTypes
         PackageQuarantined,
         PackageDeleted,
         FeedTokenRotated,
+        PackageLinkBroken,
+        PackageHashDrift,
     ];
 
     public static FrozenSet<string> ValidSet { get; } =

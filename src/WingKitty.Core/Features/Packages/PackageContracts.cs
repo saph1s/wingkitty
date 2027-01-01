@@ -42,7 +42,9 @@ public sealed record InstallerDetailDto(
     IReadOnlyList<InstallerArpEntryRecord>? ArpEntries,
     IReadOnlyList<InstallerExpectedReturnCodeRecord>? ExpectedReturnCodes,
     ScanStatus ScanStatus,
-    InstallerAuthenticodeRecord? Authenticode = null);
+    InstallerAuthenticodeRecord? Authenticode = null,
+    LinkHealthStatus LinkHealthStatus = LinkHealthStatus.Unknown,
+    DateTimeOffset? LastCheckedAt = null);
 
 public sealed record VersionSummaryDto(
     Guid Id,

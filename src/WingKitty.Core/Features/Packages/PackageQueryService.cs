@@ -451,7 +451,9 @@ public sealed class PackageQueryService(AppDbContext db)
                     i.ArpEntries,
                     i.ExpectedReturnCodes,
                     i.ScanStatus,
-                    i.Authenticode)).ToArray());
+                    i.Authenticode,
+                    i.LinkHealthStatus,
+                    i.LastCheckedAt)).ToArray());
     }
 
     private async Task<IQueryable<Package>?> BuildVirtualWinningPackagesQueryAsync(
