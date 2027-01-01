@@ -211,12 +211,14 @@ public static class ServiceCollectionExtensions
                     q.AddTrigger(opts => opts
                         .ForJob(UpstreamIndexSyncJob.Key)
                         .WithIdentity("UpstreamIndexSync-trigger", "Upstream")
+                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
                         .WithSimpleSchedule(s => s.WithIntervalInHours(syncIntervalHours).RepeatForever()));
 
                     q.AddJob<WatcherPollingJob>(opts => opts.WithIdentity(WatcherPollingJob.Key));
                     q.AddTrigger(opts => opts
                         .ForJob(WatcherPollingJob.Key)
                         .WithIdentity("ReleaseWatcherPoll-trigger", "Upstream")
+                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
                         .WithSimpleSchedule(s => s.WithIntervalInMinutes(15).RepeatForever()));
 
                     var linkCheckHours = Math.Clamp(
@@ -227,6 +229,7 @@ public static class ServiceCollectionExtensions
                     q.AddTrigger(opts => opts
                         .ForJob(LinkHealthCheckJob.Key)
                         .WithIdentity("LinkHealthCheck-trigger", "Upstream")
+                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
                         .WithSimpleSchedule(s => s.WithIntervalInHours(linkCheckHours).RepeatForever()));
                 });
 

@@ -161,9 +161,11 @@ public sealed class PackagePublishService(
         if (sourceInstallers.Count == 0)
             throw new ArgumentException("Manifest must include at least one installer.");
 
-        var outOfRange = blobBindings.Keys.FirstOrDefault(k => k < 0 || k >= sourceInstallers.Count);
-        if (blobBindings.Keys.Any(k => k < 0 || k >= sourceInstallers.Count))
-            throw new ArgumentException($"Installer blob binding index {outOfRange} is out of range.");
+        foreach (var key in blobBindings.Keys)
+        {
+            if (key < 0 || key >= sourceInstallers.Count)
+                throw new ArgumentException($"Installer blob binding index {key} is out of range.");
+        }
 
         var now = timeProvider.GetUtcNow();
         var packageId = parsed.PackageIdentifier.Trim();
@@ -278,11 +280,24 @@ public sealed class PackagePublishService(
                 $"Version '{versionStr}' of '{packageId}' already exists in feed '{feed.Slug}'.");
         }
 
-        // Only mutate live catalog display metadata when the new version is immediately Published.
+        // Only overwrite live catalog display metadata when publishing a version >= the highest Published version.
         if (status == PackageVersionStatus.Published)
         {
-            package.DefaultName = defaultLocale.PackageName ?? package.DefaultName;
-            package.DefaultPublisher = defaultLocale.Publisher ?? package.DefaultPublisher;
+            var publishedVersions = await db.PackageVersions
+                .AsNoTracking()
+                .Where(v => v.PackageId == package.Id && v.Status == PackageVersionStatus.Published)
+                .Select(v => v.Version)
+                .ToListAsync(cancellationToken);
+
+            var highest = publishedVersions.Count > 0
+                ? publishedVersions.Max(WinGetVersionComparer.Instance)
+                : null;
+            if (highest is null || WinGetVersionComparer.Instance.Compare(versionStr, highest) >= 0)
+            {
+                package.DefaultName = defaultLocale.PackageName ?? package.DefaultName;
+                package.DefaultPublisher = defaultLocale.Publisher ?? package.DefaultPublisher;
+            }
+
             package.UpdatedAt = now;
         }
 

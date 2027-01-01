@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.LinkHealth;
+using WingKitty.Core.Features.Notifications;
 using WingKitty.Core.Options;
 using Xunit;
 
@@ -128,6 +129,68 @@ public sealed class LinkHealthTests
             LinkHealthMonitorService.ProbeUrlAsync(
                 client, "https://example.com/app.msi", new string('e', 64), verifyHash: false, airGap,
                 TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void ResolveEffectiveStatus_PreservesHashDriftWhenHashNotVerified()
+    {
+        var unverifiedHealthy = new LinkProbeOutcome(LinkHealthStatus.Healthy, false, null, 200, "Skipped");
+        Assert.Equal(
+            LinkHealthStatus.HashDrift,
+            LinkHealthMonitorService.ResolveEffectiveStatus(LinkHealthStatus.HashDrift, unverifiedHealthy));
+
+        var verifiedHealthy = new LinkProbeOutcome(LinkHealthStatus.Healthy, true, new string('a', 64), 200, null);
+        Assert.Equal(
+            LinkHealthStatus.Healthy,
+            LinkHealthMonitorService.ResolveEffectiveStatus(LinkHealthStatus.HashDrift, verifiedHealthy));
+    }
+
+    [Fact]
+    public async Task ProbeUrlAsync_WhenStreamExceedsLimitWithoutContentLength_PreservesHashDrift()
+    {
+        var oversizedPayload = new byte[2048];
+        using var client = new HttpClient(new StubHandler(req =>
+        {
+            if (req.Method == HttpMethod.Head)
+                return new HttpResponseMessage(HttpStatusCode.OK);
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new MemoryStream(oversizedPayload)),
+            };
+        }));
+
+        var outcome = await LinkHealthMonitorService.ProbeUrlAsync(
+            client, "http://127.0.0.1/stream.msi", new string('f', 64), verifyHash: true, AllowLoopbackOptions,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LinkHealthStatus.Healthy, outcome.Status);
+        Assert.False(outcome.HashVerified);
+        Assert.Equal(
+            LinkHealthStatus.HashDrift,
+            LinkHealthMonitorService.ResolveEffectiveStatus(LinkHealthStatus.HashDrift, outcome));
+    }
+
+    [Theory]
+    [InlineData("::ffff:0:1.2.3.4", true)]
+    [InlineData("192.0.2.1", true)]
+    [InlineData("198.51.100.1", true)]
+    [InlineData("203.0.113.1", true)]
+    [InlineData("192.88.99.1", true)]
+    [InlineData("2001:db8::1", true)]
+    public void NotificationChannelHelpers_SsrfBlocklist_BlocksAdditionalReservedRanges(
+        string ip,
+        bool expectedBlocked)
+    {
+        Assert.Equal(expectedBlocked, NotificationChannelHelpers.IsBlockedNetworkAddress(IPAddress.Parse(ip)));
+    }
+
+    [Fact]
+    public void NotificationChannelHelpers_ParseConfig_IsCaseInsensitive()
+    {
+        var cfg = NotificationChannelHelpers.ParseConfig("{\"WebhookUrl\":\"https://example.com/hook\"}");
+
+        Assert.Equal("https://example.com/hook", cfg["webhookurl"]);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler

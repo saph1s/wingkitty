@@ -35,6 +35,7 @@ using WingKitty.Core;
 using WingKitty.Core.Data;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Options;
+using WingKitty.Core.Security;
 using IPNetwork = System.Net.IPNetwork;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -114,11 +115,13 @@ builder.Services.AddRateLimiter(limiter =>
     limiter.OnRejected = async (ctx, ct) =>
     {
         ctx.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-        var isWebhook = ctx.HttpContext.Request.Path.StartsWithSegments(
-            "/api/v1/gitops/webhooks", StringComparison.OrdinalIgnoreCase);
-        var message = isWebhook
-            ? "Too many webhook deliveries. Please wait and try again."
-            : "Too many authentication attempts. Please wait and try again.";
+        var path = ctx.HttpContext.Request.Path;
+        var message = path.StartsWithSegments("/api/v1/gitops/webhooks", StringComparison.OrdinalIgnoreCase)
+            ? "Too many webhook requests. Please wait and try again."
+            : path.StartsWithSegments("/api/v1/link-health", StringComparison.OrdinalIgnoreCase) ||
+              (path.Value?.EndsWith("/check-links", StringComparison.OrdinalIgnoreCase) ?? false)
+                ? "Too many link health check requests. Please wait and try again."
+                : "Too many authentication attempts. Please wait and try again.";
         await ctx.HttpContext.Response.WriteAsJsonAsync(
             new ApiErrorResponse(
                 "rate_limited",
@@ -146,6 +149,21 @@ builder.Services.AddRateLimiter(limiter =>
         return RateLimitPartition.GetFixedWindowLimiter($"wh:{ip}", _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = 30,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true,
+        });
+    });
+
+    limiter.AddPolicy("link-health", httpContext =>
+    {
+        var userId = httpContext.User.GetUserId();
+        var partitionKey = userId.HasValue
+            ? $"lh:user:{userId.Value:N}"
+            : $"lh:ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+        return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0,
             AutoReplenishment = true,

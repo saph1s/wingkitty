@@ -40,7 +40,7 @@ public sealed class CorporateOverlayTests
                     },
                     ExpectedReturnCodes =
                     [
-                        new ExpectedReturnCode { InstallerReturnCode = 1603, ReturnResponse = "installTechnologyFailure" },
+                        new ExpectedReturnCode { InstallerReturnCode = 1603, ReturnResponse = "custom" },
                         new ExpectedReturnCode { InstallerReturnCode = 3010, ReturnResponse = "rebootRequiredToFinish" },
                     ],
                     Commands = ["contoso"],
@@ -264,7 +264,12 @@ public sealed class CorporateOverlayTests
     {
         Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
         {
-            ChannelOverride = new string('c', 33),
+            ChannelOverride = new string('c', 17),
+        }));
+
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
+        {
+            InstallationNotesOverride = new string('n', 257),
         }));
 
         Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
@@ -279,6 +284,153 @@ public sealed class CorporateOverlayTests
                 },
             ],
         }));
+    }
+
+    [Theory]
+    [InlineData("noNetwork")]
+    [InlineData("custom")]
+    public void NormalizeAndValidate_AcceptsOfficialReturnResponseValues(string response)
+    {
+        var normalized = CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
+        {
+            ExpectedReturnCodesOverride =
+            [
+                new ExpectedReturnCode { InstallerReturnCode = 1603, ReturnResponse = response },
+            ],
+        });
+
+        Assert.Equal(response, normalized.ExpectedReturnCodesOverride![0].ReturnResponse);
+    }
+
+    [Theory]
+    [InlineData("systemFeatureNotEnabled")]
+    [InlineData("noApplicableInstallers")]
+    [InlineData("installTechnologyFailure")]
+    public void NormalizeAndValidate_RejectsRemovedUnofficialReturnResponseValues(string response)
+    {
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
+        {
+            ExpectedReturnCodesOverride =
+            [
+                new ExpectedReturnCode { InstallerReturnCode = 1603, ReturnResponse = response },
+            ],
+        }));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(-2147483649L)]
+    [InlineData(4294967296L)]
+    public void NormalizeAndValidate_RejectsOutOfRangeOrZeroInstallerReturnCode(long code)
+    {
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
+        {
+            ExpectedReturnCodesOverride =
+            [
+                new ExpectedReturnCode { InstallerReturnCode = code, ReturnResponse = "custom" },
+            ],
+        }));
+    }
+
+    [Fact]
+    public void Apply_EnforcesMergedTagCommandAndCustomSwitchLimits()
+    {
+        var manifest = CreateSampleManifest();
+
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.Apply(manifest, new CorporateOverlaySpec
+        {
+            AdditionalTags = Enumerable.Range(1, 15).Select(i => $"tag-{i}").ToArray(),
+        }));
+
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
+        {
+            AdditionalTags = [new string('t', 41)],
+        }));
+
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.Apply(manifest, new CorporateOverlaySpec
+        {
+            AdditionalCommands = Enumerable.Range(1, 16).Select(i => $"cmd-{i}").ToArray(),
+        }));
+
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.NormalizeAndValidate(new CorporateOverlaySpec
+        {
+            AdditionalCommands = [new string('m', 41)],
+        }));
+
+        Assert.Throws<ArgumentException>(() => CorporateOverlayEngine.Apply(manifest, new CorporateOverlaySpec
+        {
+            SwitchOverrides = new InstallerSwitches { Custom = new string('x', 2048) },
+            AppendCustomSwitch = true,
+        }));
+    }
+
+    [Fact]
+    public void Apply_DoesNotRecordNoOpRulesWhenNothingChanges()
+    {
+        var manifest = CreateSampleManifest();
+        manifest = manifest with { Installers = [manifest.Installers![0]] };
+        var spec = new CorporateOverlaySpec
+        {
+            AllowedArchitectures = ["x64"],
+            AllowedLocales = ["en-US"],
+            SwitchOverrides = new InstallerSwitches { Silent = "/qn", Custom = "ALLUSERS=1" },
+            AppendCustomSwitch = true,
+            AdditionalTags = ["UTILITY", "desktop"],
+            AdditionalCommands = ["CONTOSO"],
+        };
+
+        var result = CorporateOverlayEngine.Apply(manifest, spec);
+
+        Assert.DoesNotContain(result.AppliedRules, r => r.StartsWith("switches=", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.AppliedRules, r => r.StartsWith("tags+=", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.AppliedRules, r => r.StartsWith("commands+=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MatchInstallers_RejectsFallbackMismatchOnLocaleOrScope()
+    {
+        var src = new[]
+        {
+            new InstallerManifest
+            {
+                Architecture = "x64",
+                InstallerType = "msi",
+                InstallerLocale = "en-US",
+                Scope = "machine",
+                InstallerSha256 = new string('1', 64),
+            },
+        };
+        var id1 = Guid.Parse("00000000-0000-0000-0000-000000000001");
+
+        var wrongLocale = new List<WingKitty.Core.Data.Entities.Installer>
+        {
+            new()
+            {
+                Id = id1,
+                Architecture = "x64",
+                InstallerType = "msi",
+                InstallerLocale = "de-DE",
+                Scope = "machine",
+                InstallerSha256 = new string('1', 64),
+            },
+        };
+        Assert.Throws<InvalidOperationException>(() =>
+            CorporateOverlayService.MatchInstallers(src, src, [0], wrongLocale));
+
+        var wrongScope = new List<WingKitty.Core.Data.Entities.Installer>
+        {
+            new()
+            {
+                Id = id1,
+                Architecture = "x64",
+                InstallerType = "msi",
+                InstallerLocale = "en-US",
+                Scope = "user",
+                InstallerSha256 = new string('1', 64),
+            },
+        };
+        Assert.Throws<InvalidOperationException>(() =>
+            CorporateOverlayService.MatchInstallers(src, src, [0], wrongScope));
     }
 
     [Fact]

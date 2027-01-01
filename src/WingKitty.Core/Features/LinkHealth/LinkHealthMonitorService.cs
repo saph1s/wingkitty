@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -23,11 +25,13 @@ public sealed partial class LinkHealthMonitorService(
     AuditService auditService,
     NotificationDispatchChannel notificationChannel,
     HybridCache cache,
-    IOptions<WingKittyOptions> optionsAccessor,
+    IOptionsMonitor<WingKittyOptions> optionsMonitor,
     TimeProvider timeProvider,
     ILogger<LinkHealthMonitorService> logger)
 {
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
+    private static readonly Lock VersionGatesLock = new();
+    private static readonly ConcurrentDictionary<Guid, VersionGateEntry> VersionGates = new();
 
     public async Task<LinkHealthFeedSummaryDto> GetFeedSummaryAsync(
         Feed feed,
@@ -75,39 +79,61 @@ public sealed partial class LinkHealthMonitorService(
         CancellationToken cancellationToken = default)
     {
         EnsureNotVirtual(feed);
-        var options = optionsAccessor.Value;
+        var options = optionsMonitor.CurrentValue;
         EnsureAllowed(options);
 
-        var exists = await db.PackageVersions
+        var trimmedId = packageIdentifier.Trim();
+        var trimmedVersion = version.Trim();
+
+        var versionId = await db.PackageVersions
             .AsNoTracking()
-            .AnyAsync(
-                v => v.Package.FeedId == feed.Id &&
-                     v.Package.PackageIdentifier == packageIdentifier.Trim() &&
-                     v.Version == version.Trim(),
-                cancellationToken);
-        if (!exists)
+            .Where(v => v.Package.FeedId == feed.Id &&
+                        v.Package.PackageIdentifier == trimmedId &&
+                        v.Version == trimmedVersion)
+            .Select(v => (Guid?)v.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (!versionId.HasValue)
         {
             throw new KeyNotFoundException(
                 $"Package version '{packageIdentifier}@{version}' was not found in feed '{feed.Slug}'.");
         }
 
-        var installers = await db.Installers
-            .Include(i => i.PackageVersion)
-            .ThenInclude(v => v.Package)
-            .ThenInclude(p => p.Feed)
-            .Where(i => i.PackageVersion.Package.FeedId == feed.Id &&
-                        i.PackageVersion.Package.PackageIdentifier == packageIdentifier.Trim() &&
-                        i.PackageVersion.Version == version.Trim() &&
-                        i.BlobSha256 == null &&
-                        i.ExternalUrl != null)
-            .OrderBy(i => i.Id)
-            .ToListAsync(cancellationToken);
+        var gate = AcquireVersionGate(versionId.Value);
+        try
+        {
+            if (!await gate.Semaphore.WaitAsync(0, cancellationToken))
+            {
+                throw new InvalidOperationException(
+                    $"A link health check is already running for '{trimmedId}@{trimmedVersion}'.");
+            }
 
-        return await CheckInstallersAsync(
-            installers,
-            verifyHash ?? options.LinkHealth.VerifyHash,
-            options,
-            cancellationToken);
+            try
+            {
+                var installers = await db.Installers
+                    .Include(i => i.PackageVersion)
+                    .ThenInclude(v => v.Package)
+                    .ThenInclude(p => p.Feed)
+                    .Where(i => i.PackageVersionId == versionId.Value &&
+                                i.BlobSha256 == null &&
+                                i.ExternalUrl != null)
+                    .OrderBy(i => i.Id)
+                    .ToListAsync(cancellationToken);
+
+                return await CheckInstallersAsync(
+                    installers,
+                    verifyHash ?? options.LinkHealth.VerifyHash,
+                    cancellationToken);
+            }
+            finally
+            {
+                gate.Semaphore.Release();
+            }
+        }
+        finally
+        {
+            ReleaseVersionGate(versionId.Value, gate);
+        }
     }
 
     public async Task<LinkHealthCheckSummaryDto> CheckDueInstallersAsync(
@@ -116,7 +142,7 @@ public sealed partial class LinkHealthMonitorService(
         bool throwIfDisabled = false,
         CancellationToken cancellationToken = default)
     {
-        var options = optionsAccessor.Value;
+        var options = optionsMonitor.CurrentValue;
         if (throwIfDisabled)
             EnsureAllowed(options);
         else if (options.Network.AirGap || !options.LinkHealth.Enabled)
@@ -153,7 +179,6 @@ public sealed partial class LinkHealthMonitorService(
             return await CheckInstallersAsync(
                 installers,
                 verifyHash ?? options.LinkHealth.VerifyHash,
-                options,
                 cancellationToken);
         }
         finally
@@ -269,7 +294,9 @@ public sealed partial class LinkHealthMonitorService(
                         $"HTTP {(int)getResp.StatusCode} during SHA-256 verification.");
                 }
 
-                var observedSha256 = await ComputeStreamSha256BoundedAsync(getResp, maxHashBytes, cancellationToken);
+                var downloadTimeout = TimeSpan.FromSeconds(Math.Max(options.Upstream.HttpTimeoutSeconds * 5, 300));
+                var observedSha256 = await ComputeStreamSha256BoundedAsync(
+                    getResp, maxHashBytes, downloadTimeout, cancellationToken);
                 if (observedSha256 is null)
                 {
                     return new LinkProbeOutcome(
@@ -298,7 +325,7 @@ public sealed partial class LinkHealthMonitorService(
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidOperationException)
         {
             if (cancellationToken.IsCancellationRequested)
                 throw;
@@ -309,10 +336,16 @@ public sealed partial class LinkHealthMonitorService(
         }
     }
 
+    internal static LinkHealthStatus ResolveEffectiveStatus(LinkHealthStatus previous, LinkProbeOutcome outcome) =>
+        outcome.Status == LinkHealthStatus.Healthy &&
+        !outcome.HashVerified &&
+        previous == LinkHealthStatus.HashDrift
+            ? LinkHealthStatus.HashDrift
+            : outcome.Status;
+
     private async Task<LinkHealthCheckSummaryDto> CheckInstallersAsync(
         List<Installer> installers,
         bool verifyHash,
-        WingKittyOptions options,
         CancellationToken cancellationToken)
     {
         if (installers.Count == 0)
@@ -328,12 +361,13 @@ public sealed partial class LinkHealthMonitorService(
         var drift = 0;
         var quarantined = 0;
 
-        using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
+        var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
 
         foreach (var installer in installers)
         {
             // Stop cleanly if AirGap was enabled mid-batch rather than marking healthy links as Broken.
-            if (optionsAccessor.Value.Network.AirGap)
+            var currentOptions = optionsMonitor.CurrentValue;
+            if (currentOptions.Network.AirGap)
                 break;
 
             var previous = installer.LinkHealthStatus;
@@ -341,7 +375,7 @@ public sealed partial class LinkHealthMonitorService(
             try
             {
                 outcome = await ProbeUrlAsync(
-                    client, installer.ExternalUrl!, installer.InstallerSha256, verifyHash, optionsAccessor.Value,
+                    client, installer.ExternalUrl!, installer.InstallerSha256, verifyHash, currentOptions,
                     cancellationToken);
             }
             catch (AirGapDisabledException)
@@ -349,40 +383,80 @@ public sealed partial class LinkHealthMonitorService(
                 break;
             }
 
-            installer.LinkHealthStatus = outcome.Status;
+            var effectiveStatus = ResolveEffectiveStatus(previous, outcome);
+            var effectiveDetail = effectiveStatus == LinkHealthStatus.HashDrift &&
+                                  outcome.Status == LinkHealthStatus.Healthy &&
+                                  !outcome.HashVerified
+                ? $"Prior HashDrift status preserved because SHA-256 was not re-verified. {outcome.Detail}".Trim()
+                : outcome.Detail;
+
+            installer.LinkHealthStatus = effectiveStatus;
             installer.LastCheckedAt = now;
 
             var autoQuarantined = false;
             var version = installer.PackageVersion;
             var package = version.Package;
             var feed = package.Feed;
+            VersionApproval? addedApproval = null;
+            var prevVersionStatus = version.Status;
+            var prevQuarantineReason = version.QuarantineReason;
+            var prevPackageUpdatedAt = package.UpdatedAt;
 
-            if (outcome.Status == LinkHealthStatus.HashDrift &&
-                options.LinkHealth.AutoQuarantineOnHashDrift &&
+            if (effectiveStatus == LinkHealthStatus.HashDrift &&
+                outcome.HashVerified &&
+                currentOptions.LinkHealth.AutoQuarantineOnHashDrift &&
                 version.Status == PackageVersionStatus.Published)
             {
-                var reason = $"Auto-quarantined due to external SHA-256 hash drift: {outcome.Detail}";
+                var reason = $"Auto-quarantined due to external SHA-256 hash drift: {effectiveDetail}";
                 if (reason.Length > 1024)
                     reason = reason[..1024];
 
                 version.Status = PackageVersionStatus.Quarantined;
                 version.QuarantineReason = reason;
                 package.UpdatedAt = now;
-                db.VersionApprovals.Add(new VersionApproval
+                addedApproval = new VersionApproval
                 {
                     PackageVersionId = version.Id,
                     ReviewerUserId = Guid.Empty,
                     Decision = ApprovalDecision.Quarantined,
                     Comment = reason,
                     CreatedAt = now,
-                });
+                };
+                db.VersionApprovals.Add(addedApproval);
                 autoQuarantined = true;
+            }
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                LogInstallerConcurrencyConflict(logger, installer.Id, ex);
+                if (addedApproval is not null)
+                    db.Entry(addedApproval).State = EntityState.Detached;
+
+                if (autoQuarantined)
+                {
+                    version.Status = prevVersionStatus;
+                    version.QuarantineReason = prevQuarantineReason;
+                    package.UpdatedAt = prevPackageUpdatedAt;
+                    db.Entry(version).State = EntityState.Unchanged;
+                    db.Entry(package).State = EntityState.Unchanged;
+                }
+
+                db.Entry(installer).State = EntityState.Unchanged;
+                continue;
+            }
+
+            if (autoQuarantined)
+            {
                 quarantined++;
                 invalidatedFeeds.Add(feed.Slug);
                 invalidatedPackages.Add((feed.Slug, package.PackageIdentifier));
             }
 
-            switch (outcome.Status)
+            switch (effectiveStatus)
             {
                 case LinkHealthStatus.Healthy:
                     healthy++;
@@ -401,21 +475,20 @@ public sealed partial class LinkHealthMonitorService(
                 version.Version,
                 installer.ExternalUrl!,
                 previous,
-                outcome.Status,
+                effectiveStatus,
                 outcome.HashVerified,
                 autoQuarantined,
-                outcome.Detail));
+                effectiveDetail));
 
-            if (outcome.Status != previous &&
-                outcome.Status is LinkHealthStatus.Broken or LinkHealthStatus.HashDrift)
+            if (effectiveStatus != previous &&
+                effectiveStatus is LinkHealthStatus.Broken or LinkHealthStatus.HashDrift)
             {
-                pendingAlerts.Add(new PendingTransitionAlert(feed, package, version, installer, outcome,
+                pendingAlerts.Add(new PendingTransitionAlert(
+                    feed, package, version, installer,
+                    outcome with { Status = effectiveStatus, Detail = effectiveDetail },
                     autoQuarantined));
             }
         }
-
-        // Persist all state updates and invalidate caches BEFORE writing audit entries or enqueueing alerts.
-        await db.SaveChangesAsync(cancellationToken);
 
         foreach (var feedSlug in invalidatedFeeds)
             await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feedSlug), cancellationToken);
@@ -450,21 +523,28 @@ public sealed partial class LinkHealthMonitorService(
         var resource = $"{feed.Slug}/{package.PackageIdentifier}@{version.Version}";
         var safeUrl = UpstreamHttpClientFactory.SanitizeUrlForError(installer.ExternalUrl ?? string.Empty);
 
-        await auditService.RecordAsync(
-            new AuditRecordRequest(
-                ActorUserId: null,
-                ActorName: "system:link-health",
-                Action: eventType,
-                ResourceType: "Installer",
-                ResourceId: $"{resource}/{installer.InstallerIdentifier ?? installer.Id.ToString("D")}",
-                Details: new
-                {
-                    externalUrl = safeUrl,
-                    status = outcome.Status.ToString(),
-                    detail = outcome.Detail,
-                    autoQuarantined,
-                }),
-            cancellationToken);
+        try
+        {
+            await auditService.RecordAsync(
+                new AuditRecordRequest(
+                    ActorUserId: null,
+                    ActorName: "system:link-health",
+                    Action: eventType,
+                    ResourceType: "Installer",
+                    ResourceId: $"{resource}/{installer.InstallerIdentifier ?? installer.Id.ToString("D")}",
+                    Details: new
+                    {
+                        externalUrl = safeUrl,
+                        status = outcome.Status.ToString(),
+                        detail = outcome.Detail,
+                        autoQuarantined,
+                    }),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            LogAuditWriteFailed(logger, resource, ex);
+        }
 
         var metadata = new Dictionary<string, string>
         {
@@ -520,27 +600,72 @@ public sealed partial class LinkHealthMonitorService(
     private static async Task<string?> ComputeStreamSha256BoundedAsync(
         HttpResponseMessage response,
         long maxBytes,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+
+        await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
         using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[81_920];
+        var buffer = ArrayPool<byte>.Shared.Rent(81_920);
         long total = 0;
 
-        while (true)
+        try
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken);
-            if (read <= 0)
-                break;
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(0, 81_920), timeoutCts.Token);
+                if (read <= 0)
+                    break;
 
-            total += read;
-            if (total > maxBytes)
-                return null;
+                total += read;
+                if (total > maxBytes)
+                    return null;
 
-            sha256.AppendData(buffer.AsSpan(0, read));
+                sha256.AppendData(buffer.AsSpan(0, read));
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return Convert.ToHexStringLower(sha256.GetHashAndReset());
+    }
+
+    private static VersionGateEntry AcquireVersionGate(Guid versionId)
+    {
+        lock (VersionGatesLock)
+        {
+            if (!VersionGates.TryGetValue(versionId, out var entry))
+            {
+                entry = new VersionGateEntry();
+                VersionGates[versionId] = entry;
+            }
+
+            entry.RefCount++;
+            return entry;
+        }
+    }
+
+    private static void ReleaseVersionGate(Guid versionId, VersionGateEntry entry)
+    {
+        lock (VersionGatesLock)
+        {
+            entry.RefCount--;
+            if (entry.RefCount <= 0)
+            {
+                VersionGates.TryRemove(versionId, out _);
+                entry.Semaphore.Dispose();
+            }
+        }
+    }
+
+    private sealed class VersionGateEntry
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int RefCount { get; set; }
     }
 
     private sealed record PendingTransitionAlert(
@@ -556,4 +681,16 @@ public sealed partial class LinkHealthMonitorService(
         Message = "Link health checked {Total} external installers (healthy={Healthy}, broken={Broken}, hashDrift={Drift}, autoQuarantined={Quarantined})")]
     private static partial void LogBatchChecked(
         ILogger logger, int total, int healthy, int broken, int drift, int quarantined);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Skipping link health update for installer {InstallerId} due to concurrent modification")]
+    private static partial void LogInstallerConcurrencyConflict(
+        ILogger logger, Guid installerId, Exception exception);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Failed to record link health audit entry for {Resource}; continuing with notification dispatch")]
+    private static partial void LogAuditWriteFailed(
+        ILogger logger, string resource, Exception exception);
 }

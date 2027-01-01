@@ -12,11 +12,16 @@ namespace WingKitty.Core.Features.Overlays;
 public static class CorporateOverlayEngine
 {
     private const int MaxListItems = 64;
-    private const int MaxChannelLength = 32;
+    private const int MaxTagOrCommandItems = 16;
+    private const int MaxTagOrCommandLength = 40;
+    private const int MaxChannelLength = 16;
     private const int MaxMonikerLength = 128;
-    private const int MaxNotesLength = 4096;
+    private const int MaxNotesLength = 256;
     private const int MaxSwitchLength = 512;
+    private const int MaxCustomSwitchLength = 2048;
     private const int MaxTokenLength = 128;
+    private const long MinInstallerReturnCode = int.MinValue;
+    private const long MaxInstallerReturnCode = uint.MaxValue;
 
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -42,7 +47,7 @@ public static class CorporateOverlayEngine
         "diskFull",
         "insufficientMemory",
         "invalidParameter",
-        "systemNotSupported",
+        "noNetwork",
         "contactSupport",
         "rebootRequiredToFinish",
         "rebootRequiredForInstall",
@@ -51,9 +56,8 @@ public static class CorporateOverlayEngine
         "alreadyInstalled",
         "downgrade",
         "blockedByPolicy",
-        "systemFeatureNotEnabled",
-        "noApplicableInstallers",
-        "installTechnologyFailure",
+        "systemNotSupported",
+        "custom",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static CorporateOverlaySpec? ParseJson(string? json)
@@ -89,8 +93,12 @@ public static class CorporateOverlayEngine
         EnsureDisjoint(allowedTypes, excludedTypes, "installer types");
 
         var allowedLocales = NormalizeList(spec.AllowedLocales, lowerCase: false, nameof(spec.AllowedLocales));
-        var additionalTags = NormalizeList(spec.AdditionalTags, lowerCase: false, nameof(spec.AdditionalTags));
-        var additionalCommands = NormalizeList(spec.AdditionalCommands, lowerCase: false, nameof(spec.AdditionalCommands));
+        var additionalTags = NormalizeList(
+            spec.AdditionalTags, lowerCase: false, nameof(spec.AdditionalTags),
+            MaxTagOrCommandItems, MaxTagOrCommandLength);
+        var additionalCommands = NormalizeList(
+            spec.AdditionalCommands, lowerCase: false, nameof(spec.AdditionalCommands),
+            MaxTagOrCommandItems, MaxTagOrCommandLength);
 
         var channel = ValidateMaxLength(spec.ChannelOverride, MaxChannelLength, nameof(spec.ChannelOverride));
         var moniker = ValidateMaxLength(spec.MonikerOverride, MaxMonikerLength, nameof(spec.MonikerOverride));
@@ -185,10 +193,24 @@ public static class CorporateOverlayEngine
         }
 
         var patchedInstallers = new List<InstallerManifest>(survivingIndices.Count);
+        var switchesChanged = false;
+        var addedCommands = new List<string>();
+        var addedCommandSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var index in survivingIndices)
-            patchedInstallers.Add(PatchInstaller(sourceInstallers[index], normalized));
+        {
+            var (patched, instSwitchesChanged, instAddedCommands) =
+                PatchInstaller(sourceInstallers[index], normalized);
+            patchedInstallers.Add(patched);
+            if (instSwitchesChanged)
+                switchesChanged = true;
+            foreach (var cmd in instAddedCommands)
+            {
+                if (addedCommandSet.Add(cmd))
+                    addedCommands.Add(cmd);
+            }
+        }
 
-        RecordInstallerOverrideRules(normalized, appliedRules);
+        RecordInstallerOverrideRules(normalized, switchesChanged, addedCommands, appliedRules);
 
         var patchedLocale = manifest.DefaultLocale;
         if (normalized.MonikerOverride is not null)
@@ -205,11 +227,11 @@ public static class CorporateOverlayEngine
 
         if (normalized.AdditionalTags is { Count: > 0 })
         {
-            patchedLocale = patchedLocale with
-            {
-                Tags = MergeDistinct(patchedLocale.Tags, normalized.AdditionalTags),
-            };
-            appliedRules.Add($"tags+=[{string.Join(", ", normalized.AdditionalTags)}]");
+            var (mergedTags, addedTags) = MergeDistinctWithAdditions(
+                patchedLocale.Tags, normalized.AdditionalTags, MaxTagOrCommandItems, MaxTagOrCommandLength, "Tags");
+            patchedLocale = patchedLocale with { Tags = mergedTags };
+            if (addedTags.Count > 0)
+                appliedRules.Add($"tags+=[{string.Join(", ", addedTags)}]");
         }
 
         var patchedChannel = manifest.Channel;
@@ -279,16 +301,24 @@ public static class CorporateOverlayEngine
         return indices;
     }
 
-    private static InstallerManifest PatchInstaller(InstallerManifest inst, CorporateOverlaySpec spec)
+    private static (InstallerManifest Patched, bool SwitchesChanged, IReadOnlyList<string> AddedCommands)
+        PatchInstaller(InstallerManifest inst, CorporateOverlaySpec spec)
     {
         var switches = MergeSwitches(inst.InstallerSwitches, spec.SwitchOverrides, spec.AppendCustomSwitch);
+        var switchesChanged = !AreSwitchesEqual(inst.InstallerSwitches, switches);
         var returnCodes = MergeReturnCodes(
             inst.ExpectedReturnCodes, spec.ExpectedReturnCodesOverride, spec.ReplaceExpectedReturnCodes);
-        var commands = spec.AdditionalCommands is { Count: > 0 }
-            ? MergeDistinct(inst.Commands, spec.AdditionalCommands)
-            : inst.Commands;
+        IReadOnlyList<string>? commands = inst.Commands;
+        IReadOnlyList<string> addedCommands = [];
+        if (spec.AdditionalCommands is { Count: > 0 })
+        {
+            var (merged, added) = MergeDistinctWithAdditions(
+                inst.Commands, spec.AdditionalCommands, MaxTagOrCommandItems, MaxTagOrCommandLength, "Commands");
+            commands = merged;
+            addedCommands = added;
+        }
 
-        return inst with
+        var patched = inst with
         {
             Scope = spec.ScopeOverride ?? inst.Scope,
             UpgradeBehavior = spec.UpgradeBehaviorOverride ?? inst.UpgradeBehavior,
@@ -298,9 +328,32 @@ public static class CorporateOverlayEngine
             ExpectedReturnCodes = returnCodes,
             Commands = commands,
         };
+
+        return (patched, switchesChanged, addedCommands);
     }
 
-    private static void RecordInstallerOverrideRules(CorporateOverlaySpec spec, List<string> appliedRules)
+    private static bool AreSwitchesEqual(InstallerSwitches? a, InstallerSwitches? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is null || b is null)
+            return false;
+
+        return string.Equals(a.Silent, b.Silent, StringComparison.Ordinal) &&
+               string.Equals(a.SilentWithProgress, b.SilentWithProgress, StringComparison.Ordinal) &&
+               string.Equals(a.Interactive, b.Interactive, StringComparison.Ordinal) &&
+               string.Equals(a.InstallLocation, b.InstallLocation, StringComparison.Ordinal) &&
+               string.Equals(a.Log, b.Log, StringComparison.Ordinal) &&
+               string.Equals(a.Upgrade, b.Upgrade, StringComparison.Ordinal) &&
+               string.Equals(a.Custom, b.Custom, StringComparison.Ordinal) &&
+               string.Equals(a.Repair, b.Repair, StringComparison.Ordinal);
+    }
+
+    private static void RecordInstallerOverrideRules(
+        CorporateOverlaySpec spec,
+        bool switchesChanged,
+        List<string> addedCommands,
+        List<string> appliedRules)
     {
         if (spec.ScopeOverride is not null)
             appliedRules.Add($"scope={spec.ScopeOverride}");
@@ -310,7 +363,7 @@ public static class CorporateOverlayEngine
             appliedRules.Add($"elevationRequirement={spec.ElevationRequirementOverride}");
         if (spec.RequireExplicitUpgradeOverride.HasValue)
             appliedRules.Add($"requireExplicitUpgrade={spec.RequireExplicitUpgradeOverride.Value}");
-        if (spec.SwitchOverrides is not null)
+        if (switchesChanged)
             appliedRules.Add(spec.AppendCustomSwitch ? "switches=merged(appendCustom)" : "switches=merged");
         if (spec.ExpectedReturnCodesOverride is { Count: > 0 })
         {
@@ -319,8 +372,8 @@ public static class CorporateOverlayEngine
                 : $"expectedReturnCodes=merged({spec.ExpectedReturnCodesOverride.Count})");
         }
 
-        if (spec.AdditionalCommands is { Count: > 0 })
-            appliedRules.Add($"commands+=[{string.Join(", ", spec.AdditionalCommands)}]");
+        if (addedCommands.Count > 0)
+            appliedRules.Add($"commands+=[{string.Join(", ", addedCommands)}]");
     }
 
     private static InstallerSwitches? MergeSwitches(
@@ -349,6 +402,13 @@ public static class CorporateOverlayEngine
                 : existing.Custom.Trim();
         }
 
+        var mergedCustom = custom ?? existing?.Custom;
+        if (mergedCustom is not null && mergedCustom.Length > MaxCustomSwitchLength)
+        {
+            throw new ArgumentException(
+                $"Merged 'InstallerSwitches.Custom' exceeds maximum length of {MaxCustomSwitchLength} characters.");
+        }
+
         var merged = new InstallerSwitches
         {
             Silent = overrides.Silent ?? existing?.Silent,
@@ -357,7 +417,7 @@ public static class CorporateOverlayEngine
             InstallLocation = overrides.InstallLocation ?? existing?.InstallLocation,
             Log = overrides.Log ?? existing?.Log,
             Upgrade = overrides.Upgrade ?? existing?.Upgrade,
-            Custom = custom ?? existing?.Custom,
+            Custom = mergedCustom,
             Repair = overrides.Repair ?? existing?.Repair,
         };
 
@@ -399,7 +459,7 @@ public static class CorporateOverlayEngine
                 raw.InstallLocation, MaxSwitchLength, "SwitchOverrides.InstallLocation"),
             Log = ValidateMaxLength(raw.Log, MaxSwitchLength, "SwitchOverrides.Log"),
             Upgrade = ValidateMaxLength(raw.Upgrade, MaxSwitchLength, "SwitchOverrides.Upgrade"),
-            Custom = ValidateMaxLength(raw.Custom, MaxSwitchLength, "SwitchOverrides.Custom"),
+            Custom = ValidateMaxLength(raw.Custom, MaxCustomSwitchLength, "SwitchOverrides.Custom"),
             Repair = ValidateMaxLength(raw.Repair, MaxSwitchLength, "SwitchOverrides.Repair"),
         };
 
@@ -428,6 +488,14 @@ public static class CorporateOverlayEngine
         var result = new List<ExpectedReturnCode>(codes.Count);
         foreach (var item in codes)
         {
+            if (item.InstallerReturnCode == 0 ||
+                item.InstallerReturnCode < MinInstallerReturnCode ||
+                item.InstallerReturnCode > MaxInstallerReturnCode)
+            {
+                throw new ArgumentException(
+                    $"Invalid InstallerReturnCode '{item.InstallerReturnCode}': must be non-zero and within [{MinInstallerReturnCode}, {MaxInstallerReturnCode}].");
+            }
+
             var response = NormalizeOptionalEnum(
                                item.ReturnResponse, ValidReturnResponses, nameof(item.ReturnResponse))
                            ?? throw new ArgumentException("Expected return code requires a valid ReturnResponse.");
@@ -470,21 +538,26 @@ public static class CorporateOverlayEngine
         return canonical;
     }
 
-    private static string[]? NormalizeList(IReadOnlyList<string>? values, bool lowerCase, string fieldName)
+    private static string[]? NormalizeList(
+        IReadOnlyList<string>? values,
+        bool lowerCase,
+        string fieldName,
+        int maxItems = MaxListItems,
+        int maxLength = MaxTokenLength)
     {
         if (values is not { Count: > 0 })
             return null;
 
-        if (values.Count > MaxListItems)
-            throw new ArgumentException($"'{fieldName}' cannot exceed {MaxListItems} items.");
+        if (values.Count > maxItems)
+            throw new ArgumentException($"'{fieldName}' cannot exceed {maxItems} items.");
 
         var normalized = values
             .Select(v => v?.Trim())
             .Where(v => !string.IsNullOrEmpty(v))
             .Select(v =>
             {
-                if (v!.Length > MaxTokenLength)
-                    throw new ArgumentException($"Entry in '{fieldName}' exceeds maximum length of {MaxTokenLength}.");
+                if (v!.Length > maxLength)
+                    throw new ArgumentException($"Entry in '{fieldName}' exceeds maximum length of {maxLength}.");
                 return lowerCase ? v.ToLowerInvariant() : v;
             })
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -521,16 +594,48 @@ public static class CorporateOverlayEngine
     private static HashSet<string>? ToSet(IReadOnlyList<string>? values) =>
         values is { Count: > 0 } ? values.ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
 
-    private static string[] MergeDistinct(
+    private static (string[] Merged, IReadOnlyList<string> Added) MergeDistinctWithAdditions(
         IReadOnlyList<string>? existing,
-        IReadOnlyList<string> additions) =>
-        (existing ?? [])
-        .Where(v => !string.IsNullOrWhiteSpace(v))
-        .Concat(additions)
-        .Select(v => v.Trim())
-        .Where(v => !string.IsNullOrEmpty(v))
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .ToArray();
+        IReadOnlyList<string> additions,
+        int maxItems,
+        int maxLength,
+        string fieldName)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var merged = new List<string>();
+        var added = new List<string>();
+
+        if (existing is not null)
+        {
+            foreach (var raw in existing)
+            {
+                var value = raw?.Trim();
+                if (!string.IsNullOrEmpty(value) && seen.Add(value))
+                    merged.Add(value);
+            }
+        }
+
+        foreach (var raw in additions)
+        {
+            var value = raw?.Trim();
+            if (!string.IsNullOrEmpty(value) && seen.Add(value))
+            {
+                merged.Add(value);
+                added.Add(value);
+            }
+        }
+
+        if (merged.Count > maxItems)
+            throw new ArgumentException($"Merged '{fieldName}' cannot exceed {maxItems} items.");
+
+        foreach (var item in merged)
+        {
+            if (item.Length > maxLength)
+                throw new ArgumentException($"Entry in merged '{fieldName}' exceeds maximum length of {maxLength}.");
+        }
+
+        return (merged.ToArray(), added);
+    }
 
     private static string? CleanOptional(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

@@ -68,16 +68,17 @@ public sealed class CorporateOverlayService(
         CancellationToken cancellationToken = default)
     {
         EnsureNotVirtual(feed);
+        var trimmedId = packageIdentifier.Trim();
         var package = await db.Packages
                           .AsNoTracking()
-                          .Include(p => p.Versions)
                           .FirstOrDefaultAsync(
-                              p => p.FeedId == feed.Id && p.PackageIdentifier == packageIdentifier.Trim(),
+                              p => p.FeedId == feed.Id && p.PackageIdentifier == trimmedId,
                               cancellationToken)
                       ?? throw new KeyNotFoundException(
                           $"Package '{packageIdentifier}' was not found in feed '{feed.Slug}'.");
 
-        var targetVersion = ResolveTargetVersion(package, version, includeUnpublished);
+        var targetVersion = await ResolveTargetVersionAsync(
+            package, version, includeUnpublished, cancellationToken);
         var originalManifest = JsonSerializer.Deserialize<ManifestVersion>(
                                    targetVersion.ManifestJson, WinGetJsonSerializer.Options)
                                ?? throw new InvalidOperationException(
@@ -105,48 +106,87 @@ public sealed class CorporateOverlayService(
         Func<PackageVersionStatus, CancellationToken, Task<bool>>? authorizeStatusAsync = null,
         CancellationToken cancellationToken = default)
     {
+        var (detail, _, _) = await ReapplyToVersionWithReportAsync(
+            feed, packageIdentifier, version, authorizeStatusAsync, cancellationToken);
+        return detail;
+    }
+
+    public async Task<(PackageVersionDetailDto Version, int RemovedInstallerCount, IReadOnlyList<string> AppliedRules)>
+        ReapplyToVersionWithReportAsync(
+            Feed feed,
+            string packageIdentifier,
+            string version,
+            Func<PackageVersionStatus, CancellationToken, Task<bool>>? authorizeStatusAsync = null,
+            CancellationToken cancellationToken = default)
+    {
         EnsureNotVirtual(feed);
         var trimmedId = packageIdentifier.Trim();
         var trimmedVersion = version.Trim();
+        var versionLower = trimmedVersion.ToLowerInvariant();
 
-        var isRelational = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
-        await using var tx = isRelational
+        var isRelational = db.Database.IsRelational();
+        var ownsTx = isRelational && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
         if (isRelational)
         {
+            // Lock parent package BEFORE child version to match DeletePackageAsync and avoid 40P01 deadlocks.
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                 SELECT p."Id" FROM packages p
+                 WHERE p."FeedId" = {feed.Id}
+                   AND p."PackageIdentifier" = {trimmedId}
+                 FOR UPDATE OF p
+                 """,
+                cancellationToken);
+
             await db.Database.ExecuteSqlAsync(
                 $"""
                  SELECT pv."Id" FROM package_versions pv
                  INNER JOIN packages p ON p."Id" = pv."PackageId"
                  WHERE p."FeedId" = {feed.Id}
                    AND p."PackageIdentifier" = {trimmedId}
-                   AND pv."Version" = {trimmedVersion}
+                   AND LOWER(pv."Version") = {versionLower}
                  FOR UPDATE OF pv
                  """,
                 cancellationToken);
         }
 
         var package = await db.Packages
-                          .Include(p => p.Versions)
-                          .ThenInclude(v => v.Installers)
                           .FirstOrDefaultAsync(
                               p => p.FeedId == feed.Id && p.PackageIdentifier == trimmedId,
                               cancellationToken)
                       ?? throw new KeyNotFoundException(
                           $"Package '{packageIdentifier}' was not found in feed '{feed.Slug}'.");
 
-        var target = package.Versions.FirstOrDefault(
-                         v => string.Equals(v.Version, trimmedVersion, StringComparison.Ordinal))
+        var candidates = await db.PackageVersions
+            .AsNoTracking()
+            .Where(v => v.PackageId == package.Id)
+            .Select(v => new { v.Id, v.Version })
+            .ToListAsync(cancellationToken);
+
+        var matched = candidates.FirstOrDefault(
+                          v => string.Equals(v.Version, trimmedVersion, StringComparison.OrdinalIgnoreCase))
+                      ?? throw new KeyNotFoundException(
+                          $"Package version '{package.PackageIdentifier}@{version}' was not found in feed '{feed.Slug}'.");
+
+        var target = await db.PackageVersions
+                         .Include(v => v.Installers)
+                         .FirstOrDefaultAsync(v => v.Id == matched.Id, cancellationToken)
                      ?? throw new KeyNotFoundException(
                          $"Package version '{package.PackageIdentifier}@{version}' was not found in feed '{feed.Slug}'.");
 
         if (authorizeStatusAsync is not null && !await authorizeStatusAsync(target.Status, cancellationToken))
         {
-            var requiredPermission = target.Status == PackageVersionStatus.Quarantined
-                ? "package.quarantine"
-                : "package.publish";
+            var requiredPermission = target.Status switch
+            {
+                PackageVersionStatus.Quarantined => "package.quarantine",
+                PackageVersionStatus.Published => feed.RequireFourEyesApproval ? "package.approve" : "package.publish",
+                PackageVersionStatus.PendingApproval => "package.upload / package.publish / package.approve",
+                _ => "package.upload / package.publish",
+            };
             throw new UnauthorizedAccessException(
                 $"Reapplying an overlay to a {target.Status} version requires '{requiredPermission}' permission.");
         }
@@ -233,8 +273,9 @@ public sealed class CorporateOverlayService(
         await cache.RemoveByTagAsync(WingKittyCacheTags.Feed(feed.Slug), cancellationToken);
         await cache.RemoveByTagAsync(WingKittyCacheTags.Package(feed.Slug, package.PackageIdentifier), cancellationToken);
 
-        return (await queryService.GetVersionDetailAsync(
+        var detail = (await queryService.GetVersionDetailAsync(
             feed.Id, package.PackageIdentifier, target.Version, includeUnpublished: true, cancellationToken))!;
+        return (detail, applied.RemovedInstallerCount, applied.AppliedRules);
     }
 
     internal static (List<Installer> Removed, List<(Installer Entity, InstallerManifest Patched)> Surviving)
@@ -287,6 +328,14 @@ public sealed class CorporateOverlayService(
                 string.Equals(orderedDb[i].Architecture, sourceInstallers[i].Architecture,
                     StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(orderedDb[i].InstallerType, sourceInstallers[i].InstallerType,
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(
+                    NullIfWhiteSpace(orderedDb[i].InstallerLocale),
+                    NullIfWhiteSpace(sourceInstallers[i].InstallerLocale),
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(
+                    NullIfWhiteSpace(orderedDb[i].Scope),
+                    NullIfWhiteSpace(sourceInstallers[i].Scope),
                     StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException(
@@ -335,29 +384,43 @@ public sealed class CorporateOverlayService(
                    $"Package '{packageIdentifier}' was not found in feed '{feed.Slug}'.");
     }
 
-    private static PackageVersion ResolveTargetVersion(Package package, string? version, bool includeUnpublished)
-    {
-        var visible = includeUnpublished
-            ? package.Versions
-            : package.Versions.Where(v => v.Status == PackageVersionStatus.Published).ToList();
+    private static string? NullIfWhiteSpace(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-        if (visible.Count == 0)
-        {
-            throw new KeyNotFoundException(
-                $"Package '{package.PackageIdentifier}' has no accessible versions to preview.");
-        }
+    private async Task<PackageVersion> ResolveTargetVersionAsync(
+        Package package,
+        string? version,
+        bool includeUnpublished,
+        CancellationToken cancellationToken)
+    {
+        var query = db.PackageVersions
+            .AsNoTracking()
+            .Where(v => v.PackageId == package.Id);
+
+        if (!includeUnpublished)
+            query = query.Where(v => v.Status == PackageVersionStatus.Published);
 
         if (!string.IsNullOrWhiteSpace(version))
         {
-            return visible.FirstOrDefault(
-                       v => v.Version.Equals(version.Trim(), StringComparison.OrdinalIgnoreCase))
+            var trimmedVersion = version.Trim();
+            var candidates = await query
+                .Select(v => new { v.Id, v.Version })
+                .ToListAsync(cancellationToken);
+            var matched = candidates.FirstOrDefault(
+                              v => string.Equals(v.Version, trimmedVersion, StringComparison.OrdinalIgnoreCase))
+                          ?? throw new KeyNotFoundException(
+                              $"Package version '{package.PackageIdentifier}@{version}' was not found.");
+
+            return await query.FirstOrDefaultAsync(v => v.Id == matched.Id, cancellationToken)
                    ?? throw new KeyNotFoundException(
                        $"Package version '{package.PackageIdentifier}@{version}' was not found.");
         }
 
-        return visible
-            .OrderByDescending(v => v.PublishedAt ?? v.CreatedAt)
-            .First();
+        return await query
+                   .OrderByDescending(v => v.PublishedAt ?? v.CreatedAt)
+                   .FirstOrDefaultAsync(cancellationToken)
+               ?? throw new KeyNotFoundException(
+                   $"Package '{package.PackageIdentifier}' has no accessible versions to preview.");
     }
 
     private static CorporateOverlayDto ToDto(Feed feed, Package package) =>

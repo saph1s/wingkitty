@@ -1,4 +1,7 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.Options;
 using WingKitty.Api.Infrastructure;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Feeds;
@@ -157,7 +160,6 @@ public sealed class OverlayEndpoints : IEndpointModule
     private static async Task<IResult> PreviewOverlayAsync(
         string feedSlug,
         string packageIdentifier,
-        PreviewCorporateOverlayRequest request,
         HttpContext httpContext,
         IRbacService rbac,
         FeedService feedService,
@@ -173,6 +175,13 @@ public sealed class OverlayEndpoints : IEndpointModule
         if (denied is not null)
             return denied;
 
+        var (request, parseError) = await ReadOptionalJsonAsync<PreviewCorporateOverlayRequest>(httpContext, ct);
+        if (parseError is not null)
+            return parseError;
+
+        if (request?.Version is { Length: > 128 })
+            return ApiErrorResults.BadRequest("Version cannot exceed 128 characters.", httpContext);
+
         var effective = await rbac.GetEffectivePermissionsAsync(userId, feed.Id, packageIdentifier, ct);
         var perms = effective?.EffectivePermissions ?? [];
         var includeUnpublished =
@@ -183,7 +192,7 @@ public sealed class OverlayEndpoints : IEndpointModule
             perms.Contains(Permissions.FeedManage, StringComparer.Ordinal);
 
         var preview = await overlayService.PreviewAsync(
-            feed, packageIdentifier, request.Version, request.Overlay, includeUnpublished, ct);
+            feed, packageIdentifier, request?.Version, request?.Overlay, includeUnpublished, ct);
         return Results.Ok(preview);
     }
 
@@ -206,18 +215,32 @@ public sealed class OverlayEndpoints : IEndpointModule
         if (denied is not null)
             return denied;
 
-        // Re-verify package.publish / package.quarantine against the locked row status (prevents TOCTOU).
-        var updated = await overlayService.ReapplyToVersionAsync(
+        // Re-verify lifecycle permission against the locked row status (prevents TOCTOU).
+        var (updated, removedInstallerCount, appliedRules) = await overlayService.ReapplyToVersionWithReportAsync(
             feed,
             packageIdentifier,
             request.Version,
             async (lockedStatus, innerCt) => lockedStatus switch
             {
                 PackageVersionStatus.Published => await rbac.HasPermissionAsync(
-                    userId, Permissions.PackagePublish, feed.Id, packageIdentifier, innerCt),
+                    userId,
+                    feed.RequireFourEyesApproval ? Permissions.PackageApprove : Permissions.PackagePublish,
+                    feed.Id, packageIdentifier, innerCt),
                 PackageVersionStatus.Quarantined => await rbac.HasPermissionAsync(
                     userId, Permissions.PackageQuarantine, feed.Id, packageIdentifier, innerCt),
-                _ => true,
+                PackageVersionStatus.PendingApproval =>
+                    await rbac.HasPermissionAsync(userId, Permissions.PackageUpload, feed.Id, packageIdentifier,
+                        innerCt) ||
+                    await rbac.HasPermissionAsync(userId, Permissions.PackagePublish, feed.Id, packageIdentifier,
+                        innerCt) ||
+                    await rbac.HasPermissionAsync(userId, Permissions.PackageApprove, feed.Id, packageIdentifier,
+                        innerCt),
+                PackageVersionStatus.Draft =>
+                    await rbac.HasPermissionAsync(userId, Permissions.PackageUpload, feed.Id, packageIdentifier,
+                        innerCt) ||
+                    await rbac.HasPermissionAsync(userId, Permissions.PackagePublish, feed.Id, packageIdentifier,
+                        innerCt),
+                _ => false,
             },
             ct);
 
@@ -226,9 +249,41 @@ public sealed class OverlayEndpoints : IEndpointModule
             "package.overlay_reapplied",
             "PackageVersion",
             $"{feed.Slug}/{updated.PackageIdentifier}@{updated.Version}",
-            new { status = updated.Status.ToString() },
+            new
+            {
+                status = updated.Status.ToString(),
+                removedInstallerCount,
+                appliedRules,
+            },
             ct: ct);
 
         return Results.Ok(updated);
+    }
+
+    private static async Task<(T? Value, IResult? Error)> ReadOptionalJsonAsync<T>(
+        HttpContext httpContext,
+        CancellationToken ct)
+        where T : class
+    {
+        if (httpContext.Request.ContentLength == 0)
+            return (null, null);
+
+        using var reader = new StreamReader(httpContext.Request.Body, leaveOpen: true);
+        var raw = await reader.ReadToEndAsync(ct);
+        if (string.IsNullOrWhiteSpace(raw))
+            return (null, null);
+
+        var jsonOptions = httpContext.RequestServices
+            .GetRequiredService<IOptions<JsonOptions>>()
+            .Value.SerializerOptions;
+
+        try
+        {
+            return (JsonSerializer.Deserialize<T>(raw, jsonOptions), null);
+        }
+        catch (JsonException)
+        {
+            return (null, ApiErrorResults.BadRequest("Malformed JSON request body.", httpContext));
+        }
     }
 }
