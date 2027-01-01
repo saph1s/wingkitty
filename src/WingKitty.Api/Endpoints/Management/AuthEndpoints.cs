@@ -7,6 +7,7 @@ using WingKitty.Api.Infrastructure;
 using WingKitty.Core.Features.Auth;
 using WingKitty.Core.Features.Rbac;
 using WingKitty.Core.Options;
+using WingKitty.Core.Security;
 
 namespace WingKitty.Api.Endpoints.Management;
 
@@ -20,7 +21,8 @@ public sealed record AuthMeResponse(
     string? DisplayName,
     string? IdentitySource,
     IReadOnlyList<string> Groups,
-    IReadOnlyList<string> GlobalPermissions);
+    IReadOnlyList<string> GlobalPermissions,
+    bool CanBrowseUpstream = false);
 
 public sealed record LocalLoginRequest(
     [property: Required, StringLength(128, MinimumLength = 1)]
@@ -110,6 +112,9 @@ public sealed class AuthEndpoints : IEndpointModule
                 false, !hasUsers, oidcEnabled, null, null, null, null, null, [], []));
         }
 
+        var canBrowseUpstream = await CanBrowseUpstreamAsync(
+            userId.Value, effective.EffectivePermissions, rbac, cancellationToken);
+
         return Results.Ok(new AuthMeResponse(
             Authenticated: true,
             SetupRequired: false,
@@ -120,7 +125,8 @@ public sealed class AuthEndpoints : IEndpointModule
             DisplayName: profile.DisplayName ?? profile.Username,
             IdentitySource: profile.IdentitySource.ToString(),
             Groups: effective.Groups,
-            GlobalPermissions: effective.EffectivePermissions));
+            GlobalPermissions: effective.EffectivePermissions,
+            CanBrowseUpstream: canBrowseUpstream));
     }
 
     private static async Task<IResult> InitialSetupAsync(
@@ -141,6 +147,8 @@ public sealed class AuthEndpoints : IEndpointModule
 
         await SignInCookieAsync(httpContext, user, options.Value, timeProvider);
         var effective = await rbac.GetEffectivePermissionsAsync(user.Id, null, null, cancellationToken);
+        var perms = effective?.EffectivePermissions ?? [];
+        var canBrowseUpstream = await CanBrowseUpstreamAsync(user.Id, perms, rbac, cancellationToken);
 
         var response = new AuthMeResponse(
             Authenticated: true,
@@ -152,7 +160,8 @@ public sealed class AuthEndpoints : IEndpointModule
             DisplayName: user.DisplayName,
             IdentitySource: user.IdentitySource.ToString(),
             Groups: effective?.Groups ?? [],
-            GlobalPermissions: effective?.EffectivePermissions ?? []);
+            GlobalPermissions: perms,
+            CanBrowseUpstream: canBrowseUpstream);
 
         return Results.Created("/api/v1/auth/me", response);
     }
@@ -176,6 +185,8 @@ public sealed class AuthEndpoints : IEndpointModule
 
         await SignInCookieAsync(httpContext, user, options.Value, timeProvider);
         var effective = await rbac.GetEffectivePermissionsAsync(user.Id, null, null, cancellationToken);
+        var perms = effective?.EffectivePermissions ?? [];
+        var canBrowseUpstream = await CanBrowseUpstreamAsync(user.Id, perms, rbac, cancellationToken);
 
         return Results.Ok(new AuthMeResponse(
             Authenticated: true,
@@ -187,7 +198,8 @@ public sealed class AuthEndpoints : IEndpointModule
             DisplayName: user.DisplayName,
             IdentitySource: user.IdentitySource.ToString(),
             Groups: effective?.Groups ?? [],
-            GlobalPermissions: effective?.EffectivePermissions ?? []));
+            GlobalPermissions: perms,
+            CanBrowseUpstream: canBrowseUpstream));
     }
 
     private static async Task<IResult> LogoutAsync(HttpContext httpContext)
@@ -246,4 +258,13 @@ public sealed class AuthEndpoints : IEndpointModule
         options.Auth.Oidc.Enabled &&
         !string.IsNullOrWhiteSpace(options.Auth.Oidc.Authority) &&
         !string.IsNullOrWhiteSpace(options.Auth.Oidc.ClientId);
+
+    private static async Task<bool> CanBrowseUpstreamAsync(
+        Guid userId,
+        IReadOnlyList<string> globalPermissions,
+        IRbacService rbac,
+        CancellationToken ct) =>
+        globalPermissions.Contains(Permissions.SystemSettingsManage, StringComparer.Ordinal) ||
+        globalPermissions.Contains(Permissions.SystemFeedsCreate, StringComparer.Ordinal) ||
+        await rbac.HasPermissionAnywhereAsync(userId, Permissions.MirrorImport, ct);
 }

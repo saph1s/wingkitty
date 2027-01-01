@@ -27,6 +27,7 @@ services:
       WingKitty__Storage__S3__ForcePathStyle: "true"
       WingKitty__Security__SecretsDir: "/run/secrets"
       WingKitty__Network__AirGap: "${WINGKITTY_AIRGAP:-false}"
+      WingKitty__Upstream__AllowPrivateNetworkUrls: "${WINGKITTY_ALLOW_PRIVATE_UPSTREAM:-false}"
       # WingKitty defaults to loopback-only KnownProxyNetworks; scope container bridge networks
       # explicitly here so the bundled rootless Nginx reverse proxy can forward client IPs.
       WingKitty__Network__KnownProxyNetworks__0: "${WINGKITTY_PROXY_CIDR_0:-127.0.0.1/32}"

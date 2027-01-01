@@ -244,8 +244,14 @@ internal static partial class NotificationChannelHelpers
             return true;
 
         var v6 = address.GetAddressBytes();
-        // Block NAT64 (64:ff9b::/96), 6to4 (2002::/16), Teredo (2001:0000::/32), multicast (ff00::/8).
-        return v6[0] == 0xFF ||
+        var isAllZeroFirst96 = v6[..12].All(b => b == 0);
+        // Block deprecated IPv4-compatible IPv6 (::/96), discard-only (100::/64),
+        // NAT64 well-known (64:ff9b::/96) & local-use (64:ff9b:1::/48),
+        // 6to4 (2002::/16), Teredo (2001:0000::/32), and multicast (ff00::/8).
+        return isAllZeroFirst96 ||
+               v6[0] == 0xFF ||
+               (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0x00 && v6[3] == 0x00 &&
+                v6[4] == 0x00 && v6[5] == 0x00 && v6[6] == 0x00 && v6[7] == 0x00) ||
                (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xFF && v6[3] == 0x9B) ||
                (v6[0] == 0x20 && v6[1] == 0x02) ||
                (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00);

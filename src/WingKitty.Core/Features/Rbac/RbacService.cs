@@ -34,6 +34,11 @@ public interface IRbacService
         Guid feedId,
         CancellationToken cancellationToken = default);
 
+    Task<bool> HasPermissionAnywhereAsync(
+        Guid userId,
+        string permission,
+        CancellationToken cancellationToken = default);
+
     Task<FeedCatalogAccess> GetFeedCatalogAccessAsync(
         Guid? userId,
         Guid feedId,
@@ -110,6 +115,30 @@ public sealed class RbacService(AppDbContext db) : IRbacService
             .Where(b =>
                 (b.UserId == userId || (b.GroupId != null && user.GroupIds.Contains(b.GroupId.Value))) &&
                 (b.ScopeType == RoleScopeType.Global || b.FeedId == feedId))
+            .Select(b => b.Role.Permissions)
+            .ToListAsync(cancellationToken);
+
+        return bindings.Any(perms => perms.Contains(permission, StringComparer.Ordinal));
+    }
+
+    public async Task<bool> HasPermissionAnywhereAsync(
+        Guid userId,
+        string permission,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Permissions.IsValid(permission))
+            return false;
+
+        var groupIds = await GetActiveUserGroupIdsAsync(userId, cancellationToken);
+        if (groupIds is null)
+            return false;
+
+        var isSystem = Permissions.IsSystemPermission(permission);
+        var bindings = await db.RoleBindings
+            .AsNoTracking()
+            .Where(b =>
+                (b.UserId == userId || (b.GroupId != null && groupIds.Contains(b.GroupId.Value))) &&
+                (!isSystem || b.ScopeType == RoleScopeType.Global))
             .Select(b => b.Role.Permissions)
             .ToListAsync(cancellationToken);
 

@@ -14,6 +14,8 @@ public sealed class WingKittyOptions
     public AuthOptions Auth { get; set; } = new();
     public ObservabilityOptions Observability { get; set; } = new();
     public NotificationsOptions Notifications { get; set; } = new();
+    public UpstreamOptions Upstream { get; set; } = new();
+    public LinkHealthOptions LinkHealth { get; set; } = new();
 }
 
 public sealed class DatabaseOptions
@@ -126,4 +128,45 @@ public sealed class NotificationsOptions
     /// Defaults to <see langword="false"/> to protect against SSRF (enable explicitly for internal receivers).
     /// </summary>
     public bool AllowPrivateNetworkWebhooks { get; set; }
+}
+
+public sealed class UpstreamOptions
+{
+    public const string DefaultSourceMsixUrl = "https://cdn.winget.microsoft.com/cache/source.msix";
+
+    public const string DefaultManifestRawBaseUrl =
+        "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests";
+
+    public const string DefaultManifestApiBaseUrl =
+        "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests";
+
+    public bool Enabled { get; set; } = true;
+    public string SourceName { get; set; } = "winget-pkgs";
+    public string SourceMsixUrl { get; set; } = DefaultSourceMsixUrl;
+    public string ManifestRawBaseUrl { get; set; } = DefaultManifestRawBaseUrl;
+    public string ManifestApiBaseUrl { get; set; } = DefaultManifestApiBaseUrl;
+    public string? GitHubToken { get; set; }
+    public int SyncIntervalHours { get; set; } = 12;
+    public int HttpTimeoutSeconds { get; set; } = 60;
+    public int MaxRedirects { get; set; } = 5;
+    public long MaxSourceMsixBytes { get; set; } = 256L * 1024 * 1024;
+    public long MaxIndexDbBytes { get; set; } = 512L * 1024 * 1024;
+    public long MaxManifestFileBytes { get; set; } = 512L * 1024;
+    public long MaxRehostFileBytes { get; set; } = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>
+    /// Allows upstream sync and mirror downloads to target private RFC1918/loopback hosts.
+    /// Defaults to <see langword="false"/> to protect against SSRF.
+    /// </summary>
+    public bool AllowPrivateNetworkUrls { get; set; }
+}
+
+public sealed class LinkHealthOptions
+{
+    public bool Enabled { get; set; } = true;
+    public int CheckIntervalHours { get; set; } = 6;
+    public bool VerifyHash { get; set; } = true;
+    public bool AutoQuarantineOnHashDrift { get; set; }
+    public long MaxHashCheckBytes { get; set; } = 512L * 1024 * 1024;
+    public int BatchSize { get; set; } = 100;
 }
