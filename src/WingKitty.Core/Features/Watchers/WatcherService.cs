@@ -101,7 +101,7 @@ public sealed partial class WatcherService(
         _ = WatcherRegexHelper.Compile(command.AssetRegex);
 
         var cron = command.CronExpression?.Trim() ?? string.Empty;
-        if (!CronExpression.IsValidExpression(cron))
+        if (!CronExpression.TryParse(cron, out _))
             throw new ArgumentException($"Invalid Quartz cron expression: '{command.CronExpression}'.");
 
         var packageId = command.PackageIdentifier.Trim();
@@ -588,14 +588,13 @@ public sealed partial class WatcherService(
 
     internal static bool IsDue(UpstreamWatcher watcher, DateTimeOffset now)
     {
-        if (!watcher.Enabled || !CronExpression.IsValidExpression(watcher.CronExpression))
+        if (!watcher.Enabled || !CronExpression.TryParse(watcher.CronExpression, out var parsed))
             return false;
 
         if (!watcher.LastCheckedAt.HasValue)
             return true;
 
-        var cron = new CronExpression(watcher.CronExpression) { TimeZone = TimeZoneInfo.Utc };
-        var next = cron.GetNextValidTimeAfter(watcher.LastCheckedAt.Value);
+        var next = parsed.WithTimeZone(TimeZoneInfo.Utc).GetNextValidTimeAfter(watcher.LastCheckedAt.Value);
         return next.HasValue && next.Value <= now;
     }
 

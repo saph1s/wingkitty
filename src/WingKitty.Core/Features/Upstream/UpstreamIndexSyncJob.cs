@@ -6,6 +6,7 @@ using WingKitty.Core.Options;
 namespace WingKitty.Core.Features.Upstream;
 
 [DisallowConcurrentExecution]
+[JobTimeout("00:30:00")]
 public sealed partial class UpstreamIndexSyncJob(
     UpstreamSyncService syncService,
     IOptions<WingKittyOptions> optionsAccessor,
@@ -13,7 +14,7 @@ public sealed partial class UpstreamIndexSyncJob(
 {
     public static readonly JobKey Key = new("UpstreamIndexSync", "Upstream");
 
-    public async Task Execute(IJobExecutionContext context)
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
     {
         var options = optionsAccessor.Value;
         if (options.Network.AirGap || !options.Upstream.Enabled)
@@ -24,7 +25,7 @@ public sealed partial class UpstreamIndexSyncJob(
 
         try
         {
-            await syncService.SyncIndexAsync(force: false, context.CancellationToken);
+            await syncService.SyncIndexAsync(force: false, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

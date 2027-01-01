@@ -1,4 +1,8 @@
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Quartz;
+using WingKitty.Core;
 using WingKitty.Core.Data.Entities;
 using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Watchers;
@@ -352,5 +356,43 @@ public sealed class WatcherTests
             new Uri("https://gitlab.corp.local/org/tool"),
             new Uri("https://gitlab.corp.local/org/other/-/releases/v1.0/downloads/tool.msi"),
             UpstreamKind.GitLab));
+    }
+
+    [Fact]
+    public async Task AddWingKittyCore_RegistersQuartz4JobsWithMeasureIntervalFromCompletion()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["WingKitty:Database:ConnectionString"] = "Host=localhost;Database=wingkitty_test",
+                ["WingKitty:Network:AirGap"] = "true",
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddWingKittyCore(config, persistDataProtectionKeys: false, enableBackgroundJobs: true);
+
+        await using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<ISchedulerFactory>();
+        var scheduler = await factory.GetScheduler(TestContext.Current.CancellationToken);
+
+        var expectedTriggers = new[]
+        {
+            new TriggerKey("ExpiredUploadCleanup-trigger", "Storage"),
+            new TriggerKey("AuditCheckpoint-trigger", "Security"),
+            new TriggerKey("UpstreamIndexSync-trigger", "Upstream"),
+            new TriggerKey("ReleaseWatcherPoll-trigger", "Upstream"),
+            new TriggerKey("LinkHealthCheck-trigger", "Upstream"),
+        };
+
+        foreach (var key in expectedTriggers)
+        {
+            var trigger = await scheduler.GetTrigger(key, TestContext.Current.CancellationToken);
+            var simple = Assert.IsAssignableFrom<ISimpleTrigger>(trigger);
+            Assert.True(simple.MeasureIntervalFromCompletion);
+        }
+
+        await scheduler.Shutdown(waitForJobsToComplete: false, TestContext.Current.CancellationToken);
     }
 }

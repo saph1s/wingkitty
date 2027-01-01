@@ -4,15 +4,16 @@ using Quartz;
 namespace WingKitty.Core.Features.Audit;
 
 [DisallowConcurrentExecution]
+[JobTimeout("00:05:00")]
 public sealed partial class AuditCheckpointJob(
     AuditService auditService,
     ILogger<AuditCheckpointJob> logger) : IJob
 {
     public static readonly JobKey Key = new("AuditCheckpoint", "Security");
 
-    public async Task Execute(IJobExecutionContext context)
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
     {
-        var checkpoint = await auditService.CreateCheckpointAsync(context.CancellationToken);
+        var checkpoint = await auditService.CreateCheckpointAsync(cancellationToken);
         if (checkpoint is not null)
             LogScheduledCheckpoint(logger, checkpoint.Id, checkpoint.EventCount, checkpoint.Algorithm);
     }

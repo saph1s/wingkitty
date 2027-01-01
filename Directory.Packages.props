@@ -21,8 +21,7 @@
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0"/>
 
     <!-- Background Jobs & Storage -->
-    <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.16.0"/>
-    <PackageVersion Include="Quartz.Serialization.SystemTextJson" Version="3.16.0"/>
+    <PackageVersion Include="Quartz" Version="4.11.0"/>
     <PackageVersion Include="AWSSDK.S3" Version="4.0.24"/>
 
     <!-- Protocol, Analyzers & Cryptography -->

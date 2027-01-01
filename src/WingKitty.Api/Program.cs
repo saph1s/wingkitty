@@ -14,6 +14,7 @@ using NLog.Web;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+using Quartz.Diagnostics;
 using Scalar.AspNetCore;
 using WingKitty.Api.Endpoints;
 using WingKitty.Api.Endpoints.Downloads;
@@ -292,6 +293,7 @@ builder.Services.AddOpenTelemetry()
     {
         m.AddAspNetCoreInstrumentation()
             .AddHttpClientInstrumentation()
+            .AddMeter(QuartzInstrumentation.MeterName)
             .AddPrometheusExporter();
 
         if (otlpEnabled)
@@ -300,7 +302,8 @@ builder.Services.AddOpenTelemetry()
     .WithTracing(t =>
     {
         t.AddAspNetCoreInstrumentation()
-            .AddHttpClientInstrumentation();
+            .AddHttpClientInstrumentation()
+            .AddSource(QuartzInstrumentation.ActivitySourceName);
 
         if (sentryEnabled)
             t.AddSentryOtlpExporter(sentryDsn!);

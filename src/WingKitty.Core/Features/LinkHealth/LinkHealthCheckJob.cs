@@ -6,6 +6,7 @@ using WingKitty.Core.Options;
 namespace WingKitty.Core.Features.LinkHealth;
 
 [DisallowConcurrentExecution]
+[JobTimeout("00:30:00")]
 public sealed partial class LinkHealthCheckJob(
     LinkHealthMonitorService monitorService,
     IOptions<WingKittyOptions> optionsAccessor,
@@ -13,7 +14,7 @@ public sealed partial class LinkHealthCheckJob(
 {
     public static readonly JobKey Key = new("LinkHealthCheck", "Upstream");
 
-    public async Task Execute(IJobExecutionContext context)
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
     {
         var options = optionsAccessor.Value;
         if (options.Network.AirGap || !options.LinkHealth.Enabled)
@@ -21,7 +22,7 @@ public sealed partial class LinkHealthCheckJob(
 
         try
         {
-            await monitorService.CheckDueInstallersAsync(cancellationToken: context.CancellationToken);
+            await monitorService.CheckDueInstallersAsync(cancellationToken: cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
