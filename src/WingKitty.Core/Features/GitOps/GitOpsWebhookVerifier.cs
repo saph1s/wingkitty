@@ -39,7 +39,7 @@ public static class GitOpsWebhookVerifier
         if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var hex = trimmed[prefix.Length..].Trim();
+        var hex = trimmed[prefix.Length..];
         if (hex.Length != 64)
             return false;
 
@@ -61,9 +61,9 @@ public static class GitOpsWebhookVerifier
     public static bool IsPushEvent(UpstreamKind provider, string? githubEvent, string? gitlabEvent) =>
         provider switch
         {
-            UpstreamKind.GitHub => string.IsNullOrWhiteSpace(githubEvent) ||
+            UpstreamKind.GitHub => !string.IsNullOrWhiteSpace(githubEvent) &&
                                    githubEvent.Trim().Equals("push", StringComparison.OrdinalIgnoreCase),
-            UpstreamKind.GitLab => string.IsNullOrWhiteSpace(gitlabEvent) ||
+            UpstreamKind.GitLab => !string.IsNullOrWhiteSpace(gitlabEvent) &&
                                    gitlabEvent.Trim().Equals("Push Hook", StringComparison.OrdinalIgnoreCase),
             _ => false,
         };

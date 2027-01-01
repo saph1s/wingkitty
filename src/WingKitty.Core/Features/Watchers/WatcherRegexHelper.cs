@@ -19,12 +19,25 @@ public static class WatcherRegexHelper
         if (trimmed.Length > MaxPatternLength)
             throw new ArgumentException($"Asset regex exceeds maximum allowed length of {MaxPatternLength} characters.");
 
+        const RegexOptions baseOptions =
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture;
+
         try
         {
-            return new Regex(
-                trimmed,
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
-                MatchTimeout);
+            return new Regex(trimmed, baseOptions | RegexOptions.NonBacktracking, MatchTimeout);
+        }
+        catch (NotSupportedException)
+        {
+            // Fall back to timeout-protected backtracking for constructs unsupported by NonBacktracking
+            // (such as backreferences or lookarounds).
+            try
+            {
+                return new Regex(trimmed, baseOptions, MatchTimeout);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException($"Invalid asset regex pattern: {ex.Message}", ex);
+            }
         }
         catch (ArgumentException ex)
         {

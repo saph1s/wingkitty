@@ -1,4 +1,6 @@
+using System.Text.RegularExpressions;
 using WingKitty.Core.Data.Entities;
+using WingKitty.Core.Data.Enums;
 using WingKitty.Core.Features.Watchers;
 using Xunit;
 
@@ -28,8 +30,17 @@ public sealed class WatcherTests
         Assert.Throws<ArgumentException>(() => WatcherRegexHelper.Compile("[unclosed"));
 
         var evil = WatcherRegexHelper.Compile(@"^(a|aa)+$");
+        Assert.NotNull(evil);
+        Assert.True(evil.Options.HasFlag(RegexOptions.NonBacktracking));
+        Assert.False(WatcherRegexHelper.IsMatch(evil, new string('a', 50) + "!"));
+
+        // Lookaround forces fallback to timeout-protected backtracking engine.
+        var fallback = WatcherRegexHelper.Compile(@"^(?=a)(a|aa)+$");
+        Assert.NotNull(fallback);
+        Assert.False(fallback.Options.HasFlag(RegexOptions.NonBacktracking));
+        Assert.Equal(WatcherRegexHelper.MatchTimeout, fallback.MatchTimeout);
         Assert.Throws<ArgumentException>(() =>
-            WatcherRegexHelper.IsMatch(evil, new string('a', 50) + "!"));
+            WatcherRegexHelper.IsMatch(fallback, new string('a', 50) + "!"));
     }
 
     [Theory]
@@ -179,5 +190,167 @@ public sealed class WatcherTests
             GitHubReleaseProvider.BuildApiUri("https://github.com/owner/.git", 10));
         Assert.False(WatcherService.HasSameOrigin("https://github.com/a/b", "http://github.com/a/b"));
         Assert.False(WatcherService.HasSameOrigin("https://corp.local:443/a/b", "https://corp.local:8443/a/b"));
+    }
+
+    [Fact]
+    public void WatcherService_HasSameRepository_ChecksProviderOriginAndCoordinates()
+    {
+        Assert.True(WatcherService.HasSameRepository(
+            UpstreamKind.GitHub,
+            "https://github.com/Contoso/App",
+            "https://github.com/contoso/app.git"));
+        Assert.False(WatcherService.HasSameRepository(
+            UpstreamKind.GitHub,
+            "https://github.com/contoso/app",
+            "https://github.com/contoso/other"));
+        Assert.False(WatcherService.HasSameRepository(
+            UpstreamKind.GitHub,
+            "https://github.com/contoso/app",
+            "http://github.com/contoso/app"));
+
+        Assert.True(WatcherService.HasSameRepository(
+            UpstreamKind.GitLab,
+            "https://gitlab.corp.local/group/app",
+            "https://gitlab.corp.local/group/app/-/releases"));
+        Assert.False(WatcherService.HasSameRepository(
+            UpstreamKind.GitLab,
+            "https://gitlab.corp.local/group/app",
+            "https://gitlab.corp.local/group/other"));
+        Assert.False(WatcherService.HasSameRepository(
+            UpstreamKind.GitLab,
+            "https://gitlab.corp.local/group/app",
+            "https://gitlab.corp.local/api/v4/projects/99/releases"));
+    }
+
+    [Fact]
+    public void ReleaseProviders_RejectTraversalAndAvoidDoubleEncoding()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            GitLabReleaseProvider.BuildApiUri("https://gitlab.corp.local/api/v4/projects/group%2F..%2Fsecret/releases", 5));
+        Assert.Throws<ArgumentException>(() =>
+            GitLabReleaseProvider.BuildApiUri("https://gitlab.corp.local/api/v4/projects/..", 5));
+        Assert.Throws<ArgumentException>(() =>
+            GitLabReleaseProvider.BuildApiUri("https://gitlab.corp.local/api/v4/projects/a%00b", 5));
+        Assert.Throws<ArgumentException>(() =>
+            GitLabReleaseProvider.BuildApiUri("https://gitlab.corp.local/api/v4/projects/group%5Capp", 5));
+        Assert.Throws<ArgumentException>(() =>
+            GitHubReleaseProvider.BuildApiUri("https://github.com/owner/..%2Fother", 5));
+
+        var glApiEncoded = GitLabReleaseProvider.BuildApiUri(
+            "https://gitlab.corp.local/api/v4/projects/group%2Fmy%20app/releases", 5);
+        Assert.Equal(
+            "https://gitlab.corp.local/api/v4/projects/group%2Fmy%20app/releases?per_page=5",
+            glApiEncoded.AbsoluteUri);
+
+        var glBrowserEncoded = GitLabReleaseProvider.BuildApiUri(
+            "https://gitlab.corp.local/group/my%20app", 5);
+        Assert.Equal(
+            "https://gitlab.corp.local/api/v4/projects/group%2Fmy%20app/releases?per_page=5",
+            glBrowserEncoded.AbsoluteUri);
+
+        var ghEncoded = GitHubReleaseProvider.BuildApiUri("https://github.com/my%20org/my%20repo", 10);
+        Assert.Equal(
+            "https://api.github.com/repos/my%20org/my%20repo/releases?per_page=10",
+            ghEncoded.AbsoluteUri);
+    }
+
+    [Fact]
+    public void ReleaseProviders_FilterNonHttpAssetUrlsAndTrackGitHubApiUrl()
+    {
+        const string ghJson = """
+                              [
+                                {
+                                  "tag_name": "v1.0.0",
+                                  "assets": [
+                                    {
+                                      "name": "evil.exe",
+                                      "browser_download_url": "javascript:alert(1)"
+                                    },
+                                    {
+                                      "name": "local.msi",
+                                      "browser_download_url": "file:///etc/passwd"
+                                    },
+                                    {
+                                      "name": "good.msi",
+                                      "browser_download_url": "https://github.com/contoso/app/releases/download/v1.0.0/good.msi",
+                                      "url": "https://api.github.com/repos/contoso/app/releases/assets/42"
+                                    }
+                                  ]
+                                }
+                              ]
+                              """;
+
+        var ghParsed = GitHubReleaseProvider.ParseReleasesJson(ghJson);
+        Assert.Single(ghParsed[0].Assets);
+        Assert.Equal("good.msi", ghParsed[0].Assets[0].Name);
+        Assert.Equal(
+            "https://api.github.com/repos/contoso/app/releases/assets/42",
+            GitHubReleaseProvider.GetApiUrl(ghParsed[0].Assets[0]));
+
+        const string glJson = """
+                              [
+                                {
+                                  "tag_name": "v1.0.0",
+                                  "assets": {
+                                    "links": [
+                                      {
+                                        "name": "bad.exe",
+                                        "direct_asset_url": "ftp://gitlab.corp.local/bad.exe"
+                                      },
+                                      {
+                                        "name": "good.exe",
+                                        "direct_asset_url": "https://gitlab.corp.local/org/tool/-/releases/v1.0.0/downloads/good.exe"
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                              """;
+
+        var glParsed = GitLabReleaseProvider.ParseReleasesJson(glJson);
+        Assert.Single(glParsed[0].Assets);
+        Assert.Equal("good.exe", glParsed[0].Assets[0].Name);
+    }
+
+    [Fact]
+    public void ReleaseProviderHelpers_RejectsCrLfAndRequiresHttpsForTokens()
+    {
+        Assert.Throws<ArgumentException>(() => ReleaseProviderHelpers.ValidateHeaderToken("tok\r\nX-Evil: 1"));
+        Assert.Throws<ArgumentException>(() => ReleaseProviderHelpers.ValidateHeaderToken("tok\n"));
+        Assert.Throws<ArgumentException>(() => ReleaseProviderHelpers.ValidateHeaderToken("tok\0"));
+        Assert.Equal("valid-token", ReleaseProviderHelpers.ValidateHeaderToken("  valid-token  "));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            ReleaseProviderHelpers.EnsureHttpsForToken(new Uri("http://github.com/a/b"), "GitHub"));
+
+        Assert.False(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("http://github.com/contoso/app"),
+            new Uri("http://github.com/contoso/app/releases/download/v1/a.msi"),
+            UpstreamKind.GitHub));
+        Assert.True(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("https://github.com/contoso/app"),
+            new Uri("https://api.github.com/repos/contoso/app/releases/assets/1"),
+            UpstreamKind.GitHub));
+        Assert.False(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("https://github.com/contoso/app"),
+            new Uri("https://cdn.example.com/a.msi"),
+            UpstreamKind.GitHub));
+
+        Assert.True(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("https://gitlab.corp.local/org/tool"),
+            new Uri("https://gitlab.corp.local/org/tool/-/releases/v1.0/downloads/tool.msi"),
+            UpstreamKind.GitLab));
+        Assert.True(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("https://gitlab.corp.local/org/tool"),
+            new Uri("https://gitlab.corp.local/api/v4/projects/org%2Ftool/packages/generic/tool/1.0/tool.msi"),
+            UpstreamKind.GitLab));
+        Assert.False(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("https://gitlab.corp.local/org/tool"),
+            new Uri("https://gitlab.corp.local/api/v4/user"),
+            UpstreamKind.GitLab));
+        Assert.False(WatcherService.ShouldAttachSecretToAsset(
+            new Uri("https://gitlab.corp.local/org/tool"),
+            new Uri("https://gitlab.corp.local/org/other/-/releases/v1.0/downloads/tool.msi"),
+            UpstreamKind.GitLab));
     }
 }

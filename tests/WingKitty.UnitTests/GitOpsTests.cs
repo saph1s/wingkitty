@@ -22,6 +22,8 @@ public sealed class GitOpsTests
         Assert.False(GitOpsWebhookVerifier.VerifySignature(
             UpstreamKind.GitHub, secret, bodyBytes, "sha256=" + new string('0', 64), null));
         Assert.False(GitOpsWebhookVerifier.VerifySignature(
+            UpstreamKind.GitHub, secret, bodyBytes, $"sha256= {hmac}", null));
+        Assert.False(GitOpsWebhookVerifier.VerifySignature(
             UpstreamKind.GitHub, secret, bodyBytes, "invalid", null));
 
         Assert.True(GitOpsWebhookVerifier.VerifySignature(
@@ -35,8 +37,12 @@ public sealed class GitOpsTests
     {
         Assert.True(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitHub, "push", null));
         Assert.False(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitHub, "ping", null));
+        Assert.False(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitHub, null, null));
+        Assert.False(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitHub, "   ", null));
         Assert.True(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitLab, null, "Push Hook"));
         Assert.False(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitLab, null, "Tag Push Hook"));
+        Assert.False(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitLab, null, null));
+        Assert.False(GitOpsWebhookVerifier.IsPushEvent(UpstreamKind.GitLab, null, ""));
     }
 
     [Fact]
@@ -85,6 +91,36 @@ public sealed class GitOpsTests
     [InlineData("manifests/../secret")]
     public void NormalizeManifestsPath_RejectsTraversal(string input) =>
         Assert.Throws<ArgumentException>(() => GitOpsSyncService.NormalizeManifestsPath(input));
+
+    [Theory]
+    [InlineData("main")]
+    [InlineData("release/v1")]
+    [InlineData("feature/win-1.2")]
+    public void ValidateBranch_AcceptsSafeBranchNames(string branch) =>
+        GitOpsSyncService.ValidateBranch(branch);
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("../main")]
+    [InlineData("feature/../main")]
+    [InlineData("./main")]
+    [InlineData("/main")]
+    [InlineData("main/")]
+    [InlineData("feature//main")]
+    [InlineData("feature\\main")]
+    [InlineData("main?ref=x")]
+    [InlineData("main#frag")]
+    [InlineData("main\0")]
+    [InlineData("main\n")]
+    public void ValidateBranch_RejectsTraversalAndUnsafeCharacters(string branch)
+    {
+        Assert.Throws<ArgumentException>(() => GitOpsSyncService.ValidateBranch(branch));
+        Assert.Throws<ArgumentException>(() =>
+            GitOpsSyncService.BuildGitHubTreeUri("https://github.com/contoso/repo", branch));
+        Assert.Throws<ArgumentException>(() =>
+            GitOpsSyncService.BuildGitLabTreeUri("https://gitlab.corp.local/it/repo", branch, "manifests"));
+    }
 
     [Fact]
     public void BuildTreeUris_SupportGitHubAndSelfHostedGitLab()

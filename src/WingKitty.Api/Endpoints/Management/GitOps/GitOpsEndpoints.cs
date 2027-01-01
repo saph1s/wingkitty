@@ -20,7 +20,7 @@ public sealed record SaveGitOpsRepositoryRequest(
     bool AutoPublish = false,
     bool Enabled = true);
 
-public sealed class GitOpsEndpoints : IEndpointModule
+public sealed partial class GitOpsEndpoints : IEndpointModule
 {
     private const int MaxWebhookBodyBytes = 2 * 1024 * 1024;
 
@@ -129,10 +129,29 @@ public sealed class GitOpsEndpoints : IEndpointModule
                 httpContext);
         }
 
+        if (string.IsNullOrWhiteSpace(request.WebhookSecret))
+        {
+            return ApiErrorResults.BadRequest(
+                "WebhookSecret is required and cannot be empty or whitespace.", httpContext);
+        }
+
         var created = await gitOps.CreateAsync(feed, ToCommand(request), ct);
         await EndpointAuth.RecordAuditAsync(
             httpContext, "gitops.repository_created", "GitOpsRepository", created.Id.ToString("D"),
-            new { feed = feed.Slug, created.Name, provider = created.Provider.ToString() }, ct: ct);
+            new
+            {
+                feed = feed.Slug,
+                created.Name,
+                provider = created.Provider.ToString(),
+                created.AutoPublish,
+                created.RepositoryUrl,
+                created.Branch,
+                created.ManifestsPath,
+                accessTokenUpdated = !request.ClearAccessToken && !string.IsNullOrWhiteSpace(request.AccessToken),
+                accessTokenCleared = request.ClearAccessToken,
+                webhookSecretUpdated = true,
+            },
+            ct: ct);
 
         return Results.Created($"/api/v1/feeds/{feed.Slug}/gitops/{created.Id}", created);
     }
@@ -160,6 +179,7 @@ public sealed class GitOpsEndpoints : IEndpointModule
         var normalizedUrl = request.RepositoryUrl.Trim();
         var normalizedBranch = request.Branch.Trim();
         var rotatesWebhookSecret = !string.IsNullOrWhiteSpace(request.WebhookSecret);
+        var changesAccessToken = request.ClearAccessToken || !string.IsNullOrWhiteSpace(request.AccessToken);
 
         // Authorize AutoPublish inside the UpdateAsync transaction against the locked row (prevents TOCTOU).
         var updated = await gitOps.UpdateAsync(
@@ -175,6 +195,7 @@ public sealed class GitOpsEndpoints : IEndpointModule
                     existing.AutoPublish &&
                     (!request.Enabled || existing.Enabled) &&
                     !rotatesWebhookSecret &&
+                    !changesAccessToken &&
                     existing.Provider == request.Provider &&
                     string.Equals(existing.RepositoryUrl, normalizedUrl, StringComparison.Ordinal) &&
                     string.Equals(existing.Branch, normalizedBranch, StringComparison.Ordinal) &&
@@ -186,7 +207,20 @@ public sealed class GitOpsEndpoints : IEndpointModule
             ct);
         await EndpointAuth.RecordAuditAsync(
             httpContext, "gitops.repository_updated", "GitOpsRepository", updated.Id.ToString("D"),
-            new { feed = feed.Slug, updated.Name, updated.Enabled }, ct: ct);
+            new
+            {
+                feed = feed.Slug,
+                updated.Name,
+                updated.Enabled,
+                updated.AutoPublish,
+                updated.RepositoryUrl,
+                updated.Branch,
+                updated.ManifestsPath,
+                accessTokenUpdated = !request.ClearAccessToken && !string.IsNullOrWhiteSpace(request.AccessToken),
+                accessTokenCleared = request.ClearAccessToken,
+                webhookSecretUpdated = rotatesWebhookSecret,
+            },
+            ct: ct);
 
         return Results.Ok(updated);
     }
@@ -255,8 +289,23 @@ public sealed class GitOpsEndpoints : IEndpointModule
         Guid repoId,
         HttpContext httpContext,
         GitOpsSyncService gitOps,
+        ILogger<GitOpsEndpoints> logger,
         CancellationToken ct)
     {
+        if (httpContext.Request.ContentLength is long contentLength && contentLength > MaxWebhookBodyBytes)
+        {
+            return Results.Json(
+                new ApiErrorResponse("payload_too_large", "Webhook body exceeds 2 MiB limit.", null,
+                    httpContext.TraceIdentifier),
+                statusCode: StatusCodes.Status413PayloadTooLarge);
+        }
+
+        if (!await gitOps.RepositoryExistsAsync(repoId, ct))
+        {
+            LogWebhookVerificationFailed(logger, repoId);
+            return ApiErrorResults.Forbidden("Invalid GitOps webhook signature or token.", httpContext);
+        }
+
         var (bodyBytes, tooLarge) = await ReadBodyBoundedAsync(httpContext.Request.Body, MaxWebhookBodyBytes, ct);
         if (tooLarge)
         {
@@ -271,10 +320,17 @@ public sealed class GitOpsEndpoints : IEndpointModule
         var githubEvent = httpContext.Request.Headers["X-GitHub-Event"].FirstOrDefault();
         var gitlabEvent = httpContext.Request.Headers["X-Gitlab-Event"].FirstOrDefault();
 
-        var result = await gitOps.HandleWebhookAsync(
-            repoId, bodyBytes, hubSig, gitlabToken, githubEvent, gitlabEvent, ct);
-
-        return Results.Ok(result);
+        try
+        {
+            var result = await gitOps.HandleWebhookAsync(
+                repoId, bodyBytes, hubSig, gitlabToken, githubEvent, gitlabEvent, ct);
+            return Results.Ok(result);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            LogWebhookVerificationFailed(logger, repoId);
+            throw;
+        }
     }
 
     private static async Task<(byte[] Body, bool TooLarge)> ReadBodyBoundedAsync(
@@ -314,4 +370,9 @@ public sealed class GitOpsEndpoints : IEndpointModule
             r.ClearAccessToken,
             r.AutoPublish,
             r.Enabled);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Rejected GitOps webhook delivery for repository {RepoId}: invalid signature or token")]
+    private static partial void LogWebhookVerificationFailed(ILogger logger, Guid repoId);
 }

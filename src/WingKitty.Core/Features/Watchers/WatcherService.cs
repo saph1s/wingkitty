@@ -1,3 +1,8 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Data;
+using System.Diagnostics;
+using System.Net.Http.Headers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -36,6 +41,11 @@ public sealed partial class WatcherService(
     ILogger<WatcherService> logger)
 {
     private const string SecretPurpose = "watcher:pat:v1";
+    private const int MaxMatchedAssetsPerRelease = 32;
+    private const int MaxVersionLength = 128;
+    private const long WatcherLockNamespaceTag = 0x574B_5741_5443_4831;
+    private static readonly TimeSpan TotalRegexTestBudget = TimeSpan.FromSeconds(2);
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> WatcherLocks = new();
 
     public async Task<IReadOnlyList<WatcherDto>> ListForFeedAsync(
         Feed feed,
@@ -135,11 +145,15 @@ public sealed partial class WatcherService(
             !string.IsNullOrWhiteSpace(watcher.EncryptedSecret) &&
             !command.ClearSecret &&
             string.IsNullOrWhiteSpace(command.SecretToken) &&
-            (watcher.Provider != command.Provider || !HasSameOrigin(watcher.SourceUrl, newUrl)))
+            (watcher.Provider != command.Provider || !HasSameRepository(command.Provider, watcher.SourceUrl, newUrl)))
         {
             throw new ArgumentException(
-                "Changing watcher provider or source origin requires clearing or replacing the stored access token.");
+                "Changing watcher provider or source repository requires clearing or replacing the stored access token.");
         }
+
+        string? validatedSecret = null;
+        if (!command.ClearSecret && !string.IsNullOrWhiteSpace(command.SecretToken))
+            validatedSecret = ReleaseProviderHelpers.ValidateHeaderToken(command.SecretToken, "watcher access token");
 
         if (watcher is null)
         {
@@ -163,10 +177,10 @@ public sealed partial class WatcherService(
         {
             watcher.EncryptedSecret = null;
         }
-        else if (!string.IsNullOrWhiteSpace(command.SecretToken))
+        else if (validatedSecret is not null)
         {
             watcher.EncryptedSecret = await envelopeEncryptor.EncryptStringAsync(
-                command.SecretToken.Trim(), SecretPurpose, cancellationToken);
+                validatedSecret, SecretPurpose, cancellationToken);
         }
 
         if (command.Enabled)
@@ -219,7 +233,9 @@ public sealed partial class WatcherService(
             throw new ArgumentException($"Unsupported release watcher provider '{command.Provider}'.");
 
         var compiled = WatcherRegexHelper.Compile(command.AssetRegex);
-        var secret = command.SecretToken;
+        var secret = string.IsNullOrWhiteSpace(command.SecretToken)
+            ? null
+            : ReleaseProviderHelpers.ValidateHeaderToken(command.SecretToken, "watcher access token");
 
         if (string.IsNullOrWhiteSpace(secret) && command.WatcherId.HasValue)
         {
@@ -232,11 +248,12 @@ public sealed partial class WatcherService(
             if (allowedFeedId.HasValue && existing.Package.FeedId != allowedFeedId.Value)
                 throw new UnauthorizedAccessException("Watcher does not belong to the authorized feed.");
 
-            // Prevent stored-PAT exfiltration by only reusing secrets against the exact same provider and origin.
-            if (existing.Provider != command.Provider || !HasSameOrigin(existing.SourceUrl, command.SourceUrl))
+            // Prevent stored-PAT exfiltration by only reusing secrets against the exact same provider and repository.
+            if (existing.Provider != command.Provider ||
+                !HasSameRepository(command.Provider, existing.SourceUrl, command.SourceUrl))
             {
                 throw new UnauthorizedAccessException(
-                    "Stored watcher access token can only be reused with the same provider and source origin.");
+                    "Stored watcher access token can only be reused with the same provider and source repository.");
             }
 
             if (!string.IsNullOrWhiteSpace(existing.EncryptedSecret))
@@ -250,6 +267,7 @@ public sealed partial class WatcherService(
         var releases = await provider.ListReleasesAsync(
             command.SourceUrl, secret, Math.Clamp(command.MaxReleases, 1, 15), cancellationToken);
 
+        var stopwatch = Stopwatch.StartNew();
         var totalMatched = 0;
         var previews = new List<WatcherReleasePreviewDto>(releases.Count);
         foreach (var release in releases)
@@ -257,6 +275,12 @@ public sealed partial class WatcherService(
             var matchedAssets = new List<WatcherMatchedAssetDto>(release.Assets.Count);
             foreach (var asset in release.Assets)
             {
+                if (stopwatch.Elapsed > TotalRegexTestBudget)
+                {
+                    throw new ArgumentException(
+                        $"Asset regex evaluation exceeded the total {TotalRegexTestBudget.TotalSeconds:F0}-second time budget.");
+                }
+
                 var matched = WatcherRegexHelper.IsMatch(compiled, asset.Name);
                 if (matched)
                     totalMatched++;
@@ -286,27 +310,70 @@ public sealed partial class WatcherService(
         bool force,
         Guid? actorUserId,
         bool canPublishDirectly,
+        bool requireEnabled = false,
         CancellationToken cancellationToken = default)
     {
         var options = optionsAccessor.Value;
         UpstreamHttpClientFactory.EnsureOutboundAllowed(options);
 
+        if (feed.FeedType == FeedType.Virtual)
+            throw new InvalidOperationException("Cannot run a release watcher against a Virtual feed.");
+
+        var lockHandle = await TryAcquireWatcherLockAsync(watcherId, cancellationToken);
+        if (lockHandle is null)
+            throw new InvalidOperationException($"A run for release watcher '{watcherId}' is already in progress.");
+
+        try
+        {
+            return await RunWatcherLockedAsync(
+                feed, watcherId, force, actorUserId, canPublishDirectly, options, requireEnabled, cancellationToken);
+        }
+        finally
+        {
+            await lockHandle.DisposeAsync();
+        }
+    }
+
+    private async Task<WatcherRunResultDto> RunWatcherLockedAsync(
+        Feed feed,
+        Guid watcherId,
+        bool force,
+        Guid? actorUserId,
+        bool canPublishDirectly,
+        WingKittyOptions options,
+        bool requireEnabled,
+        CancellationToken cancellationToken)
+    {
         var watcher = await db.UpstreamWatchers
+                          .AsNoTracking()
                           .Include(w => w.Package)
                           .FirstOrDefaultAsync(w => w.Id == watcherId && w.Package.FeedId == feed.Id, cancellationToken)
                       ?? throw new KeyNotFoundException($"Watcher '{watcherId}' was not found in feed '{feed.Slug}'.");
 
-        if (feed.FeedType == FeedType.Virtual)
-            throw new InvalidOperationException("Cannot run a release watcher against a Virtual feed.");
+        if (requireEnabled && !watcher.Enabled)
+        {
+            return new WatcherRunResultDto(
+                watcher.Id, watcher.Package.PackageIdentifier, false, null, 0, null,
+                "Release watcher is disabled.");
+        }
+
+        var snapshotProvider = watcher.Provider;
+        var snapshotSourceUrl = watcher.SourceUrl;
+        var packageId = watcher.PackageId;
+        var packageIdentifier = watcher.Package.PackageIdentifier;
+        var defaultName = watcher.Package.DefaultName;
+        var defaultPublisher = watcher.Package.DefaultPublisher;
+        var autoPublish = watcher.AutoPublish;
+        var assetRegex = watcher.AssetRegex;
+        var lastSeenVersion = watcher.LastSeenVersion;
 
         var now = timeProvider.GetUtcNow();
         var secret = string.IsNullOrWhiteSpace(watcher.EncryptedSecret)
             ? null
             : await envelopeEncryptor.DecryptStringAsync(watcher.EncryptedSecret, SecretPurpose, cancellationToken);
 
-        var provider = GetProvider(watcher.Provider);
-        var releases = await provider.ListReleasesAsync(watcher.SourceUrl, secret, maxReleases: 30, cancellationToken);
-        watcher.LastCheckedAt = now;
+        var provider = GetProvider(snapshotProvider);
+        var releases = await provider.ListReleasesAsync(snapshotSourceUrl, secret, maxReleases: 30, cancellationToken);
 
         var latest = releases
             .Where(r => !r.IsPrerelease && !string.IsNullOrWhiteSpace(r.NormalizedVersion))
@@ -315,96 +382,119 @@ public sealed partial class WatcherService(
 
         if (latest is null)
         {
-            await db.SaveChangesAsync(cancellationToken);
+            await PersistWatcherCheckStateAsync(
+                watcherId, snapshotProvider, snapshotSourceUrl, now, candidateVersion: null, cancellationToken);
             return new WatcherRunResultDto(
-                watcher.Id, watcher.Package.PackageIdentifier, false, null, 0, null,
+                watcherId, packageIdentifier, false, null, 0, null,
                 "No non-prerelease releases were found.");
         }
 
+        if (latest.NormalizedVersion.Length > MaxVersionLength)
+        {
+            await PersistWatcherCheckStateAsync(
+                watcherId, snapshotProvider, snapshotSourceUrl, now, candidateVersion: null, cancellationToken);
+            throw new InvalidOperationException(
+                $"Detected release version exceeds the maximum allowed length of {MaxVersionLength} characters.");
+        }
+
         var isNew = force ||
-                    string.IsNullOrWhiteSpace(watcher.LastSeenVersion) ||
-                    WinGetVersionComparer.Instance.Compare(latest.NormalizedVersion, watcher.LastSeenVersion) > 0;
+                    string.IsNullOrWhiteSpace(lastSeenVersion) ||
+                    WinGetVersionComparer.Instance.Compare(latest.NormalizedVersion, lastSeenVersion) > 0;
 
         if (!isNew)
         {
-            await db.SaveChangesAsync(cancellationToken);
+            await PersistWatcherCheckStateAsync(
+                watcherId, snapshotProvider, snapshotSourceUrl, now, candidateVersion: null, cancellationToken);
             return new WatcherRunResultDto(
-                watcher.Id, watcher.Package.PackageIdentifier, false, latest.NormalizedVersion, 0, null,
-                $"Already up to date (last seen '{watcher.LastSeenVersion}').");
+                watcherId, packageIdentifier, false, latest.NormalizedVersion, 0, null,
+                $"Already up to date (last seen '{lastSeenVersion}').");
         }
 
-        var regex = WatcherRegexHelper.Compile(watcher.AssetRegex);
+        var regex = WatcherRegexHelper.Compile(assetRegex);
         var matchedAssets = latest.Assets
             .Where(a => WatcherRegexHelper.IsMatch(regex, a.Name))
             .ToArray();
 
         if (matchedAssets.Length == 0)
         {
-            await db.SaveChangesAsync(cancellationToken);
+            await PersistWatcherCheckStateAsync(
+                watcherId, snapshotProvider, snapshotSourceUrl, now, candidateVersion: null, cancellationToken);
             return new WatcherRunResultDto(
-                watcher.Id, watcher.Package.PackageIdentifier, true, latest.NormalizedVersion, 0, null,
+                watcherId, packageIdentifier, true, latest.NormalizedVersion, 0, null,
                 $"Release '{latest.NormalizedVersion}' has no assets matching the configured pattern.");
+        }
+
+        if (matchedAssets.Length > MaxMatchedAssetsPerRelease)
+        {
+            await PersistWatcherCheckStateAsync(
+                watcherId, snapshotProvider, snapshotSourceUrl, now, candidateVersion: null, cancellationToken);
+            throw new InvalidOperationException(
+                $"Release '{latest.NormalizedVersion}' matched {matchedAssets.Length} assets, exceeding the maximum allowed limit of {MaxMatchedAssetsPerRelease}.");
         }
 
         var existingVersion = await db.PackageVersions
             .AsNoTracking()
             .AnyAsync(
-                v => v.PackageId == watcher.PackageId && v.Version == latest.NormalizedVersion,
+                v => v.PackageId == packageId && v.Version == latest.NormalizedVersion,
                 cancellationToken);
         if (existingVersion)
         {
-            watcher.LastSeenVersion = latest.NormalizedVersion;
-            await db.SaveChangesAsync(cancellationToken);
+            await PersistWatcherCheckStateAsync(
+                watcherId, snapshotProvider, snapshotSourceUrl, now, latest.NormalizedVersion, cancellationToken);
             return new WatcherRunResultDto(
-                watcher.Id, watcher.Package.PackageIdentifier, false, latest.NormalizedVersion, matchedAssets.Length,
+                watcherId, packageIdentifier, false, latest.NormalizedVersion, matchedAssets.Length,
                 null, $"Version '{latest.NormalizedVersion}' already exists in feed '{feed.Slug}'.");
         }
 
         var (installers, analyses, primaryAnalysis) = await DownloadAndAnalyzeAssetsAsync(
-            feed.Id, matchedAssets, watcher.SourceUrl, watcher.Provider, secret, options, cancellationToken);
+            feed.Id, matchedAssets, snapshotSourceUrl, snapshotProvider, secret, options, cancellationToken);
 
         var command = new PublishPackageVersionCommand(
-            watcher.Package.PackageIdentifier,
+            packageIdentifier,
             latest.NormalizedVersion,
-            primaryAnalysis?.ProductName ?? watcher.Package.DefaultName,
-            primaryAnalysis?.Publisher ?? watcher.Package.DefaultPublisher,
+            primaryAnalysis?.ProductName ?? defaultName,
+            primaryAnalysis?.Publisher ?? defaultPublisher,
             "Proprietary",
-            $"Automated release import from {watcher.Provider} ({latest.TagName}).",
+            $"Automated release import from {snapshotProvider} ({latest.TagName}).",
             Description: null,
             PackageLocale: null,
             Moniker: null,
             Channel: null,
-            PackageUrl: watcher.SourceUrl,
+            PackageUrl: snapshotSourceUrl,
             PublisherUrl: null,
             LicenseUrl: null,
             ReleaseNotes: latest.Name,
             Tags: null,
             Installers: installers,
-            PublishImmediately: watcher.AutoPublish);
+            PublishImmediately: autoPublish);
 
         var imported = await publishService.PublishFromCommandAsync(
             feed,
             command,
             actorUserId,
-            canPublishDirectly: watcher.AutoPublish && canPublishDirectly,
+            canPublishDirectly: autoPublish && canPublishDirectly,
             precomputedAnalyses: analyses,
             cancellationToken: cancellationToken);
 
-        watcher.LastSeenVersion = latest.NormalizedVersion;
-        await db.SaveChangesAsync(cancellationToken);
+        await PersistWatcherCheckStateAsync(
+            watcherId, snapshotProvider, snapshotSourceUrl, now, latest.NormalizedVersion, cancellationToken);
 
-        if (!actorUserId.HasValue)
-        {
-            await auditService.RecordAsync(
-                new AuditRecordRequest(
-                    ActorUserId: null,
-                    ActorName: "system:watcher",
-                    Action: "watcher.release_imported",
-                    ResourceType: "PackageVersion",
-                    ResourceId: $"{feed.Slug}/{imported.PackageIdentifier}@{imported.Version}",
-                    Details: new { watcherId = watcher.Id, provider = watcher.Provider.ToString(), status = imported.Status.ToString() }),
-                cancellationToken);
-        }
+        await auditService.RecordAsync(
+            new AuditRecordRequest(
+                ActorUserId: actorUserId,
+                ActorName: actorUserId.HasValue ? actorUserId.Value.ToString("D") : "system:watcher",
+                Action: "watcher.release_imported",
+                ResourceType: "PackageVersion",
+                ResourceId: $"{feed.Slug}/{imported.PackageIdentifier}@{imported.Version}",
+                Details: new
+                {
+                    watcherId,
+                    provider = snapshotProvider.ToString(),
+                    status = imported.Status.ToString(),
+                    force,
+                    actorUserId,
+                }),
+            cancellationToken);
 
         if (imported.Status is PackageVersionStatus.Published or PackageVersionStatus.PendingApproval)
         {
@@ -414,7 +504,7 @@ public sealed partial class WatcherService(
                         ? NotificationEventTypes.PackagePendingApproval
                         : NotificationEventTypes.PackagePublished,
                     $"{imported.PackageIdentifier} {imported.Version} imported by watcher",
-                    $"Imported from {watcher.Provider} release '{latest.TagName}' into feed '{feed.Slug}' ({imported.Status}).",
+                    $"Imported from {snapshotProvider} release '{latest.TagName}' into feed '{feed.Slug}' ({imported.Status}).",
                     now,
                     new Dictionary<string, string>
                     {
@@ -426,9 +516,9 @@ public sealed partial class WatcherService(
                 feed.Id);
         }
 
-        LogWatcherImported(logger, watcher.Package.PackageIdentifier, latest.NormalizedVersion, feed.Slug);
+        LogWatcherImported(logger, packageIdentifier, latest.NormalizedVersion, feed.Slug);
         return new WatcherRunResultDto(
-            watcher.Id, watcher.Package.PackageIdentifier, true, latest.NormalizedVersion, matchedAssets.Length,
+            watcherId, packageIdentifier, true, latest.NormalizedVersion, matchedAssets.Length,
             imported, null);
     }
 
@@ -469,12 +559,27 @@ public sealed partial class WatcherService(
                     force: false,
                     actorUserId: null,
                     canPublishDirectly: candidate.AutoPublish && !freshFeed.RequireFourEyesApproval,
+                    requireEnabled: true,
                     cancellationToken: cancellationToken);
                 executed++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 LogWatcherPollFailed(logger, ex, candidate.Id, candidate.Package.PackageIdentifier);
+                try
+                {
+                    await scopedWatcherService.PersistWatcherCheckStateAsync(
+                        candidate.Id,
+                        candidate.Provider,
+                        candidate.SourceUrl,
+                        timeProvider.GetUtcNow(),
+                        candidateVersion: null,
+                        cancellationToken);
+                }
+                catch (Exception persistEx) when (persistEx is not OperationCanceledException)
+                {
+                    LogWatcherPollFailed(logger, persistEx, candidate.Id, candidate.Package.PackageIdentifier);
+                }
             }
         }
 
@@ -511,16 +616,29 @@ public sealed partial class WatcherService(
         BlobAnalysisResponse? primaryAnalysis = null;
         using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
 
+        var validatedSecret = string.IsNullOrWhiteSpace(secret)
+            ? null
+            : ReleaseProviderHelpers.ValidateHeaderToken(secret, "watcher access token");
+
         foreach (var asset in assets)
         {
+            var apiUrl = provider == UpstreamKind.GitHub ? GitHubReleaseProvider.GetApiUrl(asset) : null;
+            var useApiUrl = !string.IsNullOrEmpty(validatedSecret) &&
+                            provider == UpstreamKind.GitHub &&
+                            !string.IsNullOrWhiteSpace(apiUrl) &&
+                            sourceOrigin is not null &&
+                            Uri.TryCreate(apiUrl, UriKind.Absolute, out var apiCandidateUri) &&
+                            ShouldAttachSecretToAsset(sourceOrigin, apiCandidateUri, provider);
+
+            var targetUrl = useApiUrl ? apiUrl! : asset.DownloadUrl;
             var uri = await UpstreamHttpClientFactory.ValidateOutboundUriAsync(
-                asset.DownloadUrl, options, cancellationToken);
+                targetUrl, options, cancellationToken);
             var safeFileName = BlobStorageKey.SanitizeFileName(asset.Name);
             var tempDir = UpstreamHttpClientFactory.CreatePrivateTempDirectory("wk-watcher");
             var tempFile = Path.Combine(tempDir, safeFileName);
 
-            // Never send stored PATs to third-party external asset hosts.
-            var attachAuth = !string.IsNullOrWhiteSpace(secret) &&
+            // Never send stored PATs to third-party external asset hosts or over plain HTTP.
+            var attachAuth = !string.IsNullOrEmpty(validatedSecret) &&
                              sourceOrigin is not null &&
                              ShouldAttachSecretToAsset(sourceOrigin, uri, provider);
 
@@ -532,13 +650,20 @@ public sealed partial class WatcherService(
                     options,
                     req =>
                     {
-                        if (!attachAuth)
+                        if (useApiUrl)
+                            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
+
+                        if (!attachAuth ||
+                            req.RequestUri is not { Scheme: var s } ||
+                            !s.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                        {
                             return;
+                        }
 
                         if (provider == UpstreamKind.GitHub)
-                            req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {secret!.Trim()}");
+                            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", validatedSecret);
                         else if (provider == UpstreamKind.GitLab)
-                            req.Headers.TryAddWithoutValidation("PRIVATE-TOKEN", secret!.Trim());
+                            req.Headers.TryAddWithoutValidation("PRIVATE-TOKEN", validatedSecret);
                     },
                     cancellationToken);
 
@@ -602,14 +727,52 @@ public sealed partial class WatcherService(
         Uri.TryCreate(urlB.Trim(), UriKind.Absolute, out var b) &&
         UpstreamHttpClientFactory.IsSameOrigin(a, b);
 
-    private static bool ShouldAttachSecretToAsset(Uri sourceOrigin, Uri assetUri, UpstreamKind provider)
+    internal static bool HasSameRepository(UpstreamKind provider, string urlA, string urlB)
     {
+        if (!HasSameOrigin(urlA, urlB))
+            return false;
+
+        try
+        {
+            if (provider == UpstreamKind.GitHub)
+            {
+                var a = GitHubReleaseProvider.ParseRepositoryCoordinates(urlA);
+                var b = GitHubReleaseProvider.ParseRepositoryCoordinates(urlB);
+                return string.Equals(a.Owner, b.Owner, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(a.Repo, b.Repo, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (provider == UpstreamKind.GitLab)
+            {
+                var a = GitLabReleaseProvider.ParseProjectCoordinates(urlA);
+                var b = GitLabReleaseProvider.ParseProjectCoordinates(urlB);
+                return string.Equals(a.BaseApiUri, b.BaseApiUri, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(a.EncodedProject, b.EncodedProject, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool ShouldAttachSecretToAsset(Uri sourceOrigin, Uri assetUri, UpstreamKind provider)
+    {
+        if (!sourceOrigin.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !assetUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (provider == UpstreamKind.GitLab)
+            return IsGitLabProjectAssetUri(sourceOrigin, assetUri);
+
         if (UpstreamHttpClientFactory.IsSameOrigin(sourceOrigin, assetUri))
             return true;
 
         if (provider == UpstreamKind.GitHub &&
-            sourceOrigin.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-            assetUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
             sourceOrigin.IsDefaultPort &&
             assetUri.IsDefaultPort &&
             (sourceOrigin.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
@@ -621,6 +784,173 @@ public sealed partial class WatcherService(
         }
 
         return false;
+    }
+
+    private static bool IsGitLabProjectAssetUri(Uri sourceOrigin, Uri assetUri)
+    {
+        if (!UpstreamHttpClientFactory.IsSameOrigin(sourceOrigin, assetUri))
+            return false;
+
+        try
+        {
+            var (baseApiUri, encodedProject) = GitLabReleaseProvider.ParseProjectCoordinates(sourceOrigin.AbsoluteUri);
+            var decodedProject = Uri.UnescapeDataString(encodedProject);
+            var baseUri = new Uri(baseApiUri);
+            var apiBasePath = baseUri.AbsolutePath.TrimEnd('/');
+            const string apiSuffix = "/api/v4";
+            var subpath = apiBasePath.EndsWith(apiSuffix, StringComparison.OrdinalIgnoreCase)
+                ? apiBasePath[..^apiSuffix.Length]
+                : string.Empty;
+
+            var rawPath = assetUri.AbsolutePath;
+            var decodedPath = Uri.UnescapeDataString(rawPath);
+            if (decodedPath.Contains('\\') ||
+                ReleaseProviderHelpers.HasControlChars(decodedPath) ||
+                decodedPath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(s => s is "." or ".."))
+            {
+                return false;
+            }
+
+            string[] encodedApiPrefixes =
+            [
+                $"{apiBasePath}/projects/{encodedProject}/releases/",
+                $"{apiBasePath}/projects/{encodedProject}/packages/",
+                $"{apiBasePath}/projects/{encodedProject}/uploads/",
+            ];
+            if (encodedApiPrefixes.Any(p => rawPath.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                return true;
+
+            string[] decodedPrefixes =
+            [
+                $"{apiBasePath}/projects/{decodedProject}/releases/",
+                $"{apiBasePath}/projects/{decodedProject}/packages/",
+                $"{apiBasePath}/projects/{decodedProject}/uploads/",
+                $"{subpath}/{decodedProject}/-/releases/",
+                $"{subpath}/{decodedProject}/-/package_files/",
+                $"{subpath}/{decodedProject}/uploads/",
+            ];
+            return decodedPrefixes.Any(p => decodedPath.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal static long ComputeAdvisoryLockKey(long namespaceTag, Guid id)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        id.TryWriteBytes(bytes);
+        var hi = BinaryPrimitives.ReadInt64LittleEndian(bytes[..8]);
+        var lo = BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]);
+        return namespaceTag ^ hi ^ lo;
+    }
+
+    private async Task PersistWatcherCheckStateAsync(
+        Guid watcherId,
+        UpstreamKind snapshotProvider,
+        string snapshotSourceUrl,
+        DateTimeOffset checkedAt,
+        string? candidateVersion,
+        CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        var fresh = await db.UpstreamWatchers.FirstOrDefaultAsync(w => w.Id == watcherId, cancellationToken);
+        if (fresh is null ||
+            fresh.Provider != snapshotProvider ||
+            !string.Equals(fresh.SourceUrl, snapshotSourceUrl, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        fresh.LastCheckedAt = checkedAt;
+        if (!string.IsNullOrWhiteSpace(candidateVersion) &&
+            ShouldAdvanceLastSeenVersion(fresh.LastSeenVersion, candidateVersion))
+        {
+            fresh.LastSeenVersion = candidateVersion;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private static bool ShouldAdvanceLastSeenVersion(string? current, string candidate) =>
+        candidate.Length <= MaxVersionLength &&
+        (string.IsNullOrWhiteSpace(current) ||
+         WinGetVersionComparer.Instance.Compare(candidate, current) > 0);
+
+    private async Task<IAsyncDisposable?> TryAcquireWatcherLockAsync(
+        Guid watcherId,
+        CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsRelational())
+        {
+            var semaphore = WatcherLocks.GetOrAdd(watcherId, _ => new SemaphoreSlim(1, 1));
+            return await semaphore.WaitAsync(0, cancellationToken)
+                ? new SemaphoreLockHandle(semaphore)
+                : null;
+        }
+
+        var lockKey = ComputeAdvisoryLockKey(WatcherLockNamespaceTag, watcherId);
+        var conn = db.Database.GetDbConnection();
+        var openedHere = conn.State != ConnectionState.Open;
+        if (openedHere)
+            await conn.OpenAsync(cancellationToken);
+
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT pg_try_advisory_lock({lockKey});";
+            var result = await cmd.ExecuteScalarAsync(cancellationToken);
+            if (result is true)
+                return new PgAdvisoryLockHandle(conn, lockKey, openedHere);
+
+            if (openedHere)
+                await conn.CloseAsync();
+            return null;
+        }
+        catch
+        {
+            if (openedHere)
+                await conn.CloseAsync();
+            throw;
+        }
+    }
+
+    internal sealed class SemaphoreLockHandle(SemaphoreSlim semaphore) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            semaphore.Release();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    internal sealed class PgAdvisoryLockHandle(
+        System.Data.Common.DbConnection connection,
+        long lockKey,
+        bool closeOnDispose) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (connection.State == ConnectionState.Open)
+                {
+                    await using var cmd = connection.CreateCommand();
+                    cmd.CommandText = $"SELECT pg_advisory_unlock({lockKey});";
+                    await cmd.ExecuteScalarAsync(CancellationToken.None);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Data.Common.DbException)
+            {
+                // Connection teardown releases session advisory locks automatically.
+            }
+            finally
+            {
+                if (closeOnDispose && connection.State == ConnectionState.Open)
+                    await connection.CloseAsync();
+            }
+        }
     }
 
     private IReleaseProvider GetProvider(UpstreamKind kind) =>

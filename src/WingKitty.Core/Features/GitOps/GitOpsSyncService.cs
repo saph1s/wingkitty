@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -36,8 +37,13 @@ public sealed partial class GitOpsSyncService(
     private const int MaxManifestGroupsPerSync = 200;
     private const int MaxYamlFilesPerGroup = 20;
     private const int MaxGitLabTreePages = 20;
+    private const int MaxCommitShaLength = 128;
+    private const long GitOpsLockNamespaceTag = 0x574B_4749_544F_5053;
 
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> RepoLocks = new();
+
+    public Task<bool> RepositoryExistsAsync(Guid repositoryId, CancellationToken cancellationToken = default) =>
+        db.GitOpsRepositories.AsNoTracking().AnyAsync(r => r.Id == repositoryId, cancellationToken);
 
     public async Task<IReadOnlyList<GitOpsRepositoryDto>> ListForFeedAsync(
         Feed feed,
@@ -62,6 +68,10 @@ public sealed partial class GitOpsSyncService(
 
         var normalizedPath = NormalizeManifestsPath(command.ManifestsPath);
         ValidateProviderAndUrl(command.Provider, command.RepositoryUrl, command.Branch);
+        var webhookSecret = ReleaseProviderHelpers.ValidateHeaderToken(command.WebhookSecret, "webhook secret");
+        var accessToken = string.IsNullOrWhiteSpace(command.AccessToken)
+            ? null
+            : ReleaseProviderHelpers.ValidateHeaderToken(command.AccessToken, "access token");
 
         var entity = new GitOpsRepository
         {
@@ -72,11 +82,11 @@ public sealed partial class GitOpsSyncService(
             Branch = command.Branch.Trim(),
             ManifestsPath = normalizedPath,
             EncryptedWebhookSecret = await envelopeEncryptor.EncryptStringAsync(
-                command.WebhookSecret.Trim(), WebhookSecretPurpose, cancellationToken),
-            EncryptedAccessToken = string.IsNullOrWhiteSpace(command.AccessToken)
+                webhookSecret, WebhookSecretPurpose, cancellationToken),
+            EncryptedAccessToken = accessToken is null
                 ? null
                 : await envelopeEncryptor.EncryptStringAsync(
-                    command.AccessToken.Trim(), AccessTokenPurpose, cancellationToken),
+                    accessToken, AccessTokenPurpose, cancellationToken),
             AutoPublish = command.AutoPublish,
             Enabled = command.Enabled,
             CreatedAt = timeProvider.GetUtcNow(),
@@ -107,11 +117,9 @@ public sealed partial class GitOpsSyncService(
         {
             await db.Database.ExecuteSqlAsync(
                 $"""
-                 SELECT id FROM (
-                     SELECT "Id" AS id FROM gitops_repositories
-                     WHERE "Id" = {repositoryId} AND "FeedId" = {feed.Id}
-                     FOR UPDATE
-                 ) locked
+                 SELECT "Id" FROM gitops_repositories
+                 WHERE "Id" = {repositoryId} AND "FeedId" = {feed.Id}
+                 FOR UPDATE
                  """,
                 cancellationToken);
         }
@@ -125,43 +133,61 @@ public sealed partial class GitOpsSyncService(
             !await authorizeAutoPublishAsync(entity, cancellationToken))
         {
             throw new UnauthorizedAccessException(
-                "Enabling, re-enabling, retargeting, or rotating webhook secret on an 'autoPublish' GitOps repository requires full-feed 'package.publish' permission.");
+                "Enabling, re-enabling, retargeting, or rotating credentials on an 'autoPublish' GitOps repository requires full-feed 'package.publish' permission.");
         }
 
         var normalizedPath = NormalizeManifestsPath(command.ManifestsPath);
         ValidateProviderAndUrl(command.Provider, command.RepositoryUrl, command.Branch);
 
+        var newUrl = command.RepositoryUrl.Trim();
+        var newBranch = command.Branch.Trim();
+        var validatedWebhookSecret = string.IsNullOrWhiteSpace(command.WebhookSecret)
+            ? null
+            : ReleaseProviderHelpers.ValidateHeaderToken(command.WebhookSecret, "webhook secret");
+        var validatedAccessToken = !command.ClearAccessToken && !string.IsNullOrWhiteSpace(command.AccessToken)
+            ? ReleaseProviderHelpers.ValidateHeaderToken(command.AccessToken, "access token")
+            : null;
+
         if (!string.IsNullOrWhiteSpace(entity.EncryptedAccessToken) &&
             !command.ClearAccessToken &&
-            string.IsNullOrWhiteSpace(command.AccessToken) &&
-            (entity.Provider != command.Provider || !WatcherService.HasSameOrigin(entity.RepositoryUrl, command.RepositoryUrl)))
+            validatedAccessToken is null &&
+            (entity.Provider != command.Provider ||
+             !WatcherService.HasSameRepository(command.Provider, entity.RepositoryUrl, newUrl)))
         {
             throw new ArgumentException(
-                "Changing GitOps provider or repository origin requires clearing or replacing the stored access token.");
+                "Changing GitOps provider or repository requires clearing or replacing the stored access token.");
+        }
+
+        if (entity.Provider != command.Provider ||
+            !string.Equals(entity.RepositoryUrl, newUrl, StringComparison.Ordinal) ||
+            !string.Equals(entity.Branch, newBranch, StringComparison.Ordinal) ||
+            !string.Equals(entity.ManifestsPath, normalizedPath, StringComparison.Ordinal))
+        {
+            entity.LastCommitSha = null;
         }
 
         entity.Name = command.Name.Trim();
         entity.Provider = command.Provider;
-        entity.RepositoryUrl = command.RepositoryUrl.Trim();
-        entity.Branch = command.Branch.Trim();
+        entity.RepositoryUrl = newUrl;
+        entity.Branch = newBranch;
         entity.ManifestsPath = normalizedPath;
         entity.AutoPublish = command.AutoPublish;
         entity.Enabled = command.Enabled;
 
-        if (!string.IsNullOrWhiteSpace(command.WebhookSecret))
+        if (validatedWebhookSecret is not null)
         {
             entity.EncryptedWebhookSecret = await envelopeEncryptor.EncryptStringAsync(
-                command.WebhookSecret.Trim(), WebhookSecretPurpose, cancellationToken);
+                validatedWebhookSecret, WebhookSecretPurpose, cancellationToken);
         }
 
         if (command.ClearAccessToken)
         {
             entity.EncryptedAccessToken = null;
         }
-        else if (!string.IsNullOrWhiteSpace(command.AccessToken))
+        else if (validatedAccessToken is not null)
         {
             entity.EncryptedAccessToken = await envelopeEncryptor.EncryptStringAsync(
-                command.AccessToken.Trim(), AccessTokenPurpose, cancellationToken);
+                validatedAccessToken, AccessTokenPurpose, cancellationToken);
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -217,8 +243,19 @@ public sealed partial class GitOpsSyncService(
             return new GitOpsSyncResultDto(repo.Id, true, null, 0, 0, 0, ["Ignored non-push webhook event."]);
 
         var payload = GitOpsWebhookVerifier.ParsePushPayload(rawBodyBytes);
-        if (!string.IsNullOrWhiteSpace(payload.Branch) &&
-            !payload.Branch.Equals(repo.Branch, StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(payload.Branch))
+        {
+            return new GitOpsSyncResultDto(
+                repo.Id,
+                true,
+                payload.CommitSha,
+                0,
+                0,
+                0,
+                ["Ignored webhook event without a branch ref."]);
+        }
+
+        if (!payload.Branch.Equals(repo.Branch, StringComparison.OrdinalIgnoreCase))
         {
             return new GitOpsSyncResultDto(
                 repo.Id,
@@ -291,6 +328,7 @@ public sealed partial class GitOpsSyncService(
 
     public static Uri BuildGitHubTreeUri(string repositoryUrl, string branch)
     {
+        ValidateBranch(branch);
         var (scheme, authority, owner, repo, isCloud) = GitHubReleaseProvider.ParseRepositoryCoordinates(repositoryUrl);
         var apiBase = isCloud ? "https://api.github.com" : $"{scheme}://{authority}/api/v3";
         var encodedBranch = string.Join('/', branch.Trim().Split('/').Select(Uri.EscapeDataString));
@@ -299,6 +337,7 @@ public sealed partial class GitOpsSyncService(
 
     public static Uri BuildGitLabTreeUri(string repositoryUrl, string branch, string manifestsPath, int page = 1)
     {
+        ValidateBranch(branch);
         var (baseApiUri, encodedProject) = GitLabReleaseProvider.ParseProjectCoordinates(repositoryUrl);
         var encodedBranch = Uri.EscapeDataString(branch.Trim());
         var pathQuery = string.IsNullOrEmpty(manifestsPath)
@@ -380,8 +419,8 @@ public sealed partial class GitOpsSyncService(
         UpstreamHttpClientFactory.EnsureOutboundAllowed(options);
         EnsureNotVirtual(repo.Feed);
 
-        var repoLock = RepoLocks.GetOrAdd(repo.Id, _ => new SemaphoreSlim(1, 1));
-        if (!await repoLock.WaitAsync(0, cancellationToken))
+        var lockHandle = await TryAcquireRepoLockAsync(repo.Id, cancellationToken);
+        if (lockHandle is null)
             throw new InvalidOperationException($"A sync for GitOps repository '{repo.Name}' is already running.");
 
         try
@@ -392,7 +431,45 @@ public sealed partial class GitOpsSyncService(
         }
         finally
         {
-            repoLock.Release();
+            await lockHandle.DisposeAsync();
+        }
+    }
+
+    private async Task<IAsyncDisposable?> TryAcquireRepoLockAsync(
+        Guid repositoryId,
+        CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsRelational())
+        {
+            var repoLock = RepoLocks.GetOrAdd(repositoryId, _ => new SemaphoreSlim(1, 1));
+            return await repoLock.WaitAsync(0, cancellationToken)
+                ? new WatcherService.SemaphoreLockHandle(repoLock)
+                : null;
+        }
+
+        var lockKey = WatcherService.ComputeAdvisoryLockKey(GitOpsLockNamespaceTag, repositoryId);
+        var conn = db.Database.GetDbConnection();
+        var openedHere = conn.State != ConnectionState.Open;
+        if (openedHere)
+            await conn.OpenAsync(cancellationToken);
+
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT pg_try_advisory_lock({lockKey});";
+            var result = await cmd.ExecuteScalarAsync(cancellationToken);
+            if (result is true)
+                return new WatcherService.PgAdvisoryLockHandle(conn, lockKey, openedHere);
+
+            if (openedHere)
+                await conn.CloseAsync();
+            return null;
+        }
+        catch
+        {
+            if (openedHere)
+                await conn.CloseAsync();
+            throw;
         }
     }
 
@@ -409,12 +486,19 @@ public sealed partial class GitOpsSyncService(
         var now = timeProvider.GetUtcNow();
         var repoId = repo.Id;
         var feed = repo.Feed;
+        var snapshotProvider = repo.Provider;
+        var snapshotUrl = repo.RepositoryUrl;
+        var snapshotBranch = repo.Branch;
+        var snapshotPath = repo.ManifestsPath;
         var accessToken = string.IsNullOrWhiteSpace(repo.EncryptedAccessToken)
             ? null
             : await envelopeEncryptor.DecryptStringAsync(repo.EncryptedAccessToken, AccessTokenPurpose,
                 cancellationToken);
 
-        var (allYamlPaths, treeTruncated) = await ListYamlFilesAsync(repo, accessToken, options, cancellationToken);
+        using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
+
+        var (allYamlPaths, treeTruncated) =
+            await ListYamlFilesAsync(client, repo, accessToken, options, cancellationToken);
         if (changedPaths is { Count: > 0 })
         {
             var changedDirs = changedPaths
@@ -436,6 +520,7 @@ public sealed partial class GitOpsSyncService(
         var imported = 0;
         var skippedExisting = 0;
         var errors = 0;
+        var aborted = false;
         var messages = new List<string>();
         if (treeTruncated)
             messages.Add("Warning: upstream repository tree response was truncated.");
@@ -444,13 +529,16 @@ public sealed partial class GitOpsSyncService(
 
         foreach (var group in groups)
         {
+            if (aborted)
+                break;
+
             var files = group.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).Take(MaxYamlFilesPerGroup).ToArray();
             var yamlInputs = new List<YamlManifestFileInput>(files.Length);
             foreach (var filePath in files)
             {
                 try
                 {
-                    var content = await FetchRawFileAsync(repo, filePath, accessToken, options, cancellationToken);
+                    var content = await FetchRawFileAsync(client, repo, filePath, accessToken, options, cancellationToken);
                     yamlInputs.Add(new YamlManifestFileInput(Path.GetFileName(filePath), content));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -471,11 +559,24 @@ public sealed partial class GitOpsSyncService(
             {
                 try
                 {
+                    var liveRepo = await db.GitOpsRepositories
+                        .AsNoTracking()
+                        .Include(r => r.Feed)
+                        .FirstOrDefaultAsync(r => r.Id == repoId, cancellationToken);
+                    if (liveRepo is null ||
+                        !liveRepo.Enabled ||
+                        !MatchesSnapshot(liveRepo, snapshotProvider, snapshotUrl, snapshotBranch, snapshotPath))
+                    {
+                        aborted = true;
+                        messages.Add("Sync aborted: repository was disabled or reconfigured mid-sync.");
+                        break;
+                    }
+
                     var parsed = WinGetYamlManifestParser.Parse(batch);
                     var exists = await db.PackageVersions
                         .AsNoTracking()
                         .AnyAsync(
-                            v => v.Package.FeedId == feed.Id &&
+                            v => v.Package.FeedId == liveRepo.Feed.Id &&
                                  v.Package.PackageIdentifier == parsed.PackageIdentifier &&
                                  v.Version == parsed.Version.PackageVersion,
                             cancellationToken);
@@ -486,18 +587,20 @@ public sealed partial class GitOpsSyncService(
                         continue;
                     }
 
-                    var canPublish = repo.AutoPublish &&
-                                     await canPublishPackageAsync(parsed.PackageIdentifier, cancellationToken);
+                    var canPublish = liveRepo.AutoPublish &&
+                                     (isAnonymousWebhook
+                                         ? !liveRepo.Feed.RequireFourEyesApproval
+                                         : await canPublishPackageAsync(parsed.PackageIdentifier, cancellationToken));
 
                     var created = await publishService.ImportParsedManifestAsync(
-                        feed,
+                        liveRepo.Feed,
                         parsed,
                         installerBlobBindings: null,
                         actorUserId,
-                        publishImmediately: repo.AutoPublish,
+                        publishImmediately: liveRepo.AutoPublish,
                         canPublishDirectly: canPublish,
-                        upstreamKind: repo.Provider,
-                        upstreamRef: repo.RepositoryUrl,
+                        upstreamKind: liveRepo.Provider,
+                        upstreamRef: liveRepo.RepositoryUrl,
                         cancellationToken);
 
                     imported++;
@@ -511,16 +614,16 @@ public sealed partial class GitOpsSyncService(
                                     ? NotificationEventTypes.PackagePendingApproval
                                     : NotificationEventTypes.PackagePublished,
                                 $"{created.PackageIdentifier} {created.Version} synced via GitOps",
-                                $"Imported from '{repo.Name}' into feed '{feed.Slug}' ({created.Status}).",
+                                $"Imported from '{liveRepo.Name}' into feed '{liveRepo.Feed.Slug}' ({created.Status}).",
                                 now,
                                 new Dictionary<string, string>
                                 {
-                                    ["Feed"] = feed.Slug,
+                                    ["Feed"] = liveRepo.Feed.Slug,
                                     ["Package"] = created.PackageIdentifier,
                                     ["Version"] = created.Version,
                                     ["Status"] = created.Status.ToString(),
                                 }),
-                            feed.Id);
+                            liveRepo.Feed.Id);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -539,11 +642,19 @@ public sealed partial class GitOpsSyncService(
         db.ChangeTracker.Clear();
         var freshRepo = await db.GitOpsRepositories.FirstOrDefaultAsync(r => r.Id == repoId, cancellationToken);
         var effectiveCommitSha = freshRepo?.LastCommitSha;
-        if (freshRepo is not null)
+        if (freshRepo is not null &&
+            MatchesSnapshot(freshRepo, snapshotProvider, snapshotUrl, snapshotBranch, snapshotPath))
         {
-            // Only advance LastCommitSha on clean, non-truncated syncs so failed deliveries can be retried.
-            if (errors == 0 && !treeTruncated && !groupsTruncated && !string.IsNullOrWhiteSpace(commitSha))
+            // Only advance LastCommitSha on clean, non-truncated, non-aborted syncs within column bounds.
+            if (!aborted &&
+                errors == 0 &&
+                !treeTruncated &&
+                !groupsTruncated &&
+                !string.IsNullOrWhiteSpace(commitSha) &&
+                commitSha.Length <= MaxCommitShaLength)
+            {
                 freshRepo.LastCommitSha = commitSha;
+            }
 
             freshRepo.LastSyncedAt = now;
             freshRepo.LastStatus = $"imported={imported}, skipped={skippedExisting}, errors={errors}";
@@ -604,14 +715,24 @@ public sealed partial class GitOpsSyncService(
     private static bool LooksLikeSingletonManifest(string content) =>
         SingletonManifestTypeRegex().IsMatch(content);
 
-    private async Task<(List<string> Paths, bool Truncated)> ListYamlFilesAsync(
+    private static bool MatchesSnapshot(
+        GitOpsRepository repo,
+        UpstreamKind provider,
+        string repositoryUrl,
+        string branch,
+        string manifestsPath) =>
+        repo.Provider == provider &&
+        string.Equals(repo.RepositoryUrl, repositoryUrl, StringComparison.Ordinal) &&
+        string.Equals(repo.Branch, branch, StringComparison.Ordinal) &&
+        string.Equals(repo.ManifestsPath, manifestsPath, StringComparison.Ordinal);
+
+    private static async Task<(List<string> Paths, bool Truncated)> ListYamlFilesAsync(
+        HttpClient client,
         GitOpsRepository repo,
         string? accessToken,
         WingKittyOptions options,
         CancellationToken cancellationToken)
     {
-        using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
-
         if (repo.Provider == UpstreamKind.GitHub)
         {
             var treeUri = BuildGitHubTreeUri(repo.RepositoryUrl, repo.Branch);
@@ -652,7 +773,8 @@ public sealed partial class GitOpsSyncService(
         return (allPaths, truncated);
     }
 
-    private async Task<string> FetchRawFileAsync(
+    private static async Task<string> FetchRawFileAsync(
+        HttpClient client,
         GitOpsRepository repo,
         string filePath,
         string? accessToken,
@@ -677,7 +799,6 @@ public sealed partial class GitOpsSyncService(
                 $"{baseApiUri}/projects/{encodedProject}/repository/files/{encodedFile}/raw?ref={Uri.EscapeDataString(repo.Branch)}");
         }
 
-        using var client = httpClientFactory.CreateClient(UpstreamHttpClientFactory.HttpClientName);
         using var response = await UpstreamHttpClientFactory.SendWithSafeRedirectsAsync(
             client,
             rawUri,
@@ -705,10 +826,18 @@ public sealed partial class GitOpsSyncService(
         if (string.IsNullOrWhiteSpace(accessToken))
             return;
 
+        if (request.RequestUri is not { Scheme: var scheme } ||
+            !scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to attach a stored access token to non-HTTPS {provider} URL.");
+        }
+
+        var validated = ReleaseProviderHelpers.ValidateHeaderToken(accessToken, "access token");
         if (provider == UpstreamKind.GitHub)
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Trim());
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", validated);
         else if (provider == UpstreamKind.GitLab)
-            request.Headers.TryAddWithoutValidation("PRIVATE-TOKEN", accessToken.Trim());
+            request.Headers.TryAddWithoutValidation("PRIVATE-TOKEN", validated);
     }
 
     private static void EnsureNotVirtual(Feed feed)
@@ -717,13 +846,30 @@ public sealed partial class GitOpsSyncService(
             throw new InvalidOperationException("GitOps sync is not supported on Virtual feeds.");
     }
 
+    internal static void ValidateBranch(string branch)
+    {
+        if (string.IsNullOrWhiteSpace(branch))
+            throw new ArgumentException("Branch is required.");
+
+        if (ReleaseProviderHelpers.HasControlChars(branch))
+            throw new ArgumentException("Branch must not contain control characters.");
+
+        var trimmed = branch.Trim();
+        if (trimmed.StartsWith('/') ||
+            trimmed.EndsWith('/') ||
+            trimmed.AsSpan().IndexOfAny('\\', '?', '#') >= 0 ||
+            trimmed.Split('/').Any(seg => seg.Length == 0 || seg is "." or ".."))
+        {
+            throw new ArgumentException($"Invalid branch name: '{branch}'.");
+        }
+    }
+
     private static void ValidateProviderAndUrl(UpstreamKind provider, string repositoryUrl, string branch)
     {
         if (provider is not (UpstreamKind.GitHub or UpstreamKind.GitLab))
             throw new ArgumentException($"Unsupported GitOps provider '{provider}'. Use GitHub or GitLab.");
 
-        if (string.IsNullOrWhiteSpace(branch))
-            throw new ArgumentException("Branch is required.");
+        ValidateBranch(branch);
 
         if (provider == UpstreamKind.GitHub)
             _ = GitHubReleaseProvider.ParseRepositoryCoordinates(repositoryUrl);

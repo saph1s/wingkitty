@@ -34,6 +34,8 @@ public sealed class WatchersEndpoints : IEndpointModule
 {
     public void MapEndpoints(IEndpointRouteBuilder app)
     {
+        // Note: Total regex evaluation time is bounded to 2s in WatcherService.TestRegexAsync.
+        // Do not attach an undefined rate-limiter policy name here; wire a dedicated policy in Program.cs if desired.
         app.MapPost("/api/v1/watchers/test-regex", TestRegexAsync)
             .WithTags("Watchers")
             .WithName("TestWatcherRegex")
@@ -141,12 +143,29 @@ public sealed class WatchersEndpoints : IEndpointModule
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
 
-        var (_, denied) = await EndpointAuth.RequireFeedPermissionAsync(
-            httpContext, rbac, feed, Permissions.WatcherManage, null, ct);
-        if (denied is not null)
-            return denied;
+        var userId = httpContext.User.GetUserId();
+        if (!userId.HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
 
-        return Results.Ok(await watcherService.ListForFeedAsync(feed, ct));
+        var hasFullFeed = await rbac.HasPermissionAsync(userId.Value, Permissions.WatcherManage, feed.Id, null, ct);
+        if (!hasFullFeed &&
+            !await rbac.HasAnyFeedScopePermissionAsync(userId.Value, Permissions.WatcherManage, feed.Id, ct))
+        {
+            return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.WatcherManage}'.", httpContext);
+        }
+
+        var watchers = await watcherService.ListForFeedAsync(feed, ct);
+        if (hasFullFeed)
+            return Results.Ok(watchers);
+
+        var scoped = new List<WatcherDto>();
+        foreach (var w in watchers)
+        {
+            if (await rbac.HasPermissionAsync(userId.Value, Permissions.WatcherManage, feed.Id, w.PackageIdentifier, ct))
+                scoped.Add(w);
+        }
+
+        return Results.Ok(scoped);
     }
 
     private static async Task<IResult> GetByIdAsync(
@@ -162,15 +181,23 @@ public sealed class WatchersEndpoints : IEndpointModule
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
 
+        var userId = httpContext.User.GetUserId();
+        if (!userId.HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
+        if (!await rbac.HasAnyFeedScopePermissionAsync(userId.Value, Permissions.WatcherManage, feed.Id, ct))
+            return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.WatcherManage}'.", httpContext);
+
+        var dto = await watcherService.GetAsync(feed, watcherId, ct);
+        if (dto is null)
+            return ApiErrorResults.NotFound($"Watcher '{watcherId}' was not found in feed '{feedSlug}'.", httpContext);
+
         var (_, denied) = await EndpointAuth.RequireFeedPermissionAsync(
-            httpContext, rbac, feed, Permissions.WatcherManage, null, ct);
+            httpContext, rbac, feed, Permissions.WatcherManage, dto.PackageIdentifier, ct);
         if (denied is not null)
             return denied;
 
-        var dto = await watcherService.GetAsync(feed, watcherId, ct);
-        return dto is null
-            ? ApiErrorResults.NotFound($"Watcher '{watcherId}' was not found in feed '{feedSlug}'.", httpContext)
-            : Results.Ok(dto);
+        return Results.Ok(dto);
     }
 
     private static async Task<IResult> SaveAsync(
@@ -194,6 +221,7 @@ public sealed class WatchersEndpoints : IEndpointModule
 
         var normalizedRegex = string.IsNullOrWhiteSpace(request.AssetRegex) ? null : request.AssetRegex.Trim();
         var normalizedUrl = request.SourceUrl.Trim();
+        var changesSecret = request.ClearSecret || !string.IsNullOrWhiteSpace(request.SecretToken);
 
         // Authorize AutoPublish inside the SaveAsync transaction against the locked row (prevents TOCTOU).
         var saved = await watcherService.SaveAsync(
@@ -216,6 +244,7 @@ public sealed class WatchersEndpoints : IEndpointModule
                 var keepsAutoPublishSource =
                     existing is { AutoPublish: true } &&
                     (!request.Enabled || existing.Enabled) &&
+                    !changesSecret &&
                     existing.Provider == request.Provider &&
                     string.Equals(existing.SourceUrl, normalizedUrl, StringComparison.Ordinal) &&
                     string.Equals(existing.AssetRegex, normalizedRegex, StringComparison.Ordinal);
@@ -230,7 +259,18 @@ public sealed class WatchersEndpoints : IEndpointModule
             "watcher.saved",
             "UpstreamWatcher",
             saved.Id.ToString("D"),
-            new { feed = feed.Slug, saved.PackageIdentifier, provider = saved.Provider.ToString(), saved.Enabled },
+            new
+            {
+                feed = feed.Slug,
+                saved.PackageIdentifier,
+                provider = saved.Provider.ToString(),
+                saved.Enabled,
+                saved.AutoPublish,
+                saved.SourceUrl,
+                saved.AssetRegex,
+                secretUpdated = !request.ClearSecret && !string.IsNullOrWhiteSpace(request.SecretToken),
+                secretCleared = request.ClearSecret,
+            },
             ct: ct);
 
         return Results.Ok(saved);
@@ -249,8 +289,19 @@ public sealed class WatchersEndpoints : IEndpointModule
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
 
+        var userId = httpContext.User.GetUserId();
+        if (!userId.HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
+        if (!await rbac.HasAnyFeedScopePermissionAsync(userId.Value, Permissions.WatcherManage, feed.Id, ct))
+            return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.WatcherManage}'.", httpContext);
+
+        var existing = await watcherService.GetAsync(feed, watcherId, ct);
+        if (existing is null)
+            return ApiErrorResults.NotFound($"Watcher '{watcherId}' was not found in feed '{feedSlug}'.", httpContext);
+
         var (_, denied) = await EndpointAuth.RequireFeedPermissionAsync(
-            httpContext, rbac, feed, Permissions.WatcherManage, null, ct);
+            httpContext, rbac, feed, Permissions.WatcherManage, existing.PackageIdentifier, ct);
         if (denied is not null)
             return denied;
 
@@ -261,7 +312,7 @@ public sealed class WatchersEndpoints : IEndpointModule
             "watcher.deleted",
             "UpstreamWatcher",
             watcherId.ToString("D"),
-            new { feed = feed.Slug },
+            new { feed = feed.Slug, existing.PackageIdentifier },
             ct: ct);
 
         return Results.NoContent();
@@ -281,20 +332,27 @@ public sealed class WatchersEndpoints : IEndpointModule
         if (feed is null)
             return ApiErrorResults.NotFound($"Feed '{feedSlug}' was not found.", httpContext);
 
-        var (userId, denied) = await EndpointAuth.RequireFeedPermissionAsync(
-            httpContext, rbac, feed, Permissions.WatcherManage, null, ct);
-        if (denied is not null)
-            return denied;
+        var userId = httpContext.User.GetUserId();
+        if (!userId.HasValue)
+            return ApiErrorResults.Unauthorized(ctx: httpContext);
+
+        if (!await rbac.HasAnyFeedScopePermissionAsync(userId.Value, Permissions.WatcherManage, feed.Id, ct))
+            return ApiErrorResults.Forbidden($"Missing required permission '{Permissions.WatcherManage}'.", httpContext);
 
         var existing = await watcherService.GetAsync(feed, watcherId, ct);
         if (existing is null)
             return ApiErrorResults.NotFound($"Watcher '{watcherId}' was not found in feed '{feedSlug}'.", httpContext);
 
+        var (_, denied) = await EndpointAuth.RequireFeedPermissionAsync(
+            httpContext, rbac, feed, Permissions.WatcherManage, existing.PackageIdentifier, ct);
+        if (denied is not null)
+            return denied;
+
         var canPublish = await rbac.HasPermissionAsync(
-            userId, Permissions.PackagePublish, feed.Id, existing.PackageIdentifier, ct);
+            userId.Value, Permissions.PackagePublish, feed.Id, existing.PackageIdentifier, ct);
 
         var result = await watcherService.RunWatcherAsync(
-            feed, watcherId, request?.Force ?? false, userId, canPublish, ct);
+            feed, watcherId, request?.Force ?? false, userId.Value, canPublish, requireEnabled: false, ct);
 
         await EndpointAuth.RecordAuditAsync(
             httpContext,
