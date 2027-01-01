@@ -17,6 +17,15 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return navigateTo("/login");
   }
 
+  if (to.path.startsWith("/upstream")) {
+    if (!auth.isAuthenticated) {
+      return navigateTo("/login");
+    }
+    if (!auth.canBrowseUpstream) {
+      return navigateTo("/");
+    }
+  }
+
   if (to.path.startsWith("/settings/rbac")) {
     if (!auth.isAuthenticated) {
       return navigateTo("/login");

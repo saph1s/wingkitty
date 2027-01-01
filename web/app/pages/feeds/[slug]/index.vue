@@ -17,6 +17,7 @@ type PackageListItem = components["schemas"]["PackageListItemDto"];
 type FeedToken = components["schemas"]["FeedTokenDto"];
 type FeedAuthMode = components["schemas"]["FeedAuthMode"];
 type DeliveryMode = components["schemas"]["DeliveryMode"];
+type LinkHealthFeedSummary = components["schemas"]["LinkHealthFeedSummaryDto"];
 
 const route = useRoute();
 const router = useRouter();
@@ -29,7 +30,15 @@ const activeTab = ref("packages");
 
 const feed = ref<FeedSummary | null>(null);
 const feedPermissions = ref<string[]>([]);
+const linkHealth = ref<LinkHealthFeedSummary | null>(null);
 const loadingFeed = ref(true);
+
+let feedReqId = 0;
+let packagesReqId = 0;
+let permReqId = 0;
+let healthReqId = 0;
+let tokensReqId = 0;
+let membersReqId = 0;
 const packages = ref<PackageListItem[]>([]);
 const loadingPackages = ref(true);
 const totalPackages = ref(0);
@@ -116,10 +125,16 @@ const canManageTokens = computed(() =>
 const canManageFeed = computed(() =>
   feedPermissions.value.includes("feed.manage"),
 );
+const canManageWatchers = computed(() =>
+  feedPermissions.value.includes("watcher.manage"),
+);
 const canPublishToFeed = computed(
   () =>
     feedPermissions.value.includes("package.upload") ||
     feedPermissions.value.includes("package.publish"),
+);
+const canFullFeedPublish = computed(() =>
+  feedPermissions.value.includes("package.publish"),
 );
 
 const tabs = computed(() => {
@@ -135,6 +150,20 @@ const tabs = computed(() => {
       label: t("feeds.membersTab"),
       value: "members",
       icon: "i-lucide-git-merge",
+    });
+  }
+  if (feed.value?.feedType !== "Virtual" && canManageWatchers.value) {
+    items.push({
+      label: t("watchers.tab"),
+      value: "watchers",
+      icon: "i-lucide-radar",
+    });
+  }
+  if (feed.value?.feedType !== "Virtual" && canManageFeed.value) {
+    items.push({
+      label: t("gitops.tab"),
+      value: "gitops",
+      icon: "i-lucide-git-branch",
     });
   }
   if (canManageTokens.value) {
@@ -228,6 +257,7 @@ function statusLabel(status: PackageListItem["latestStatus"]) {
 }
 
 async function loadFeedPermissions(feedId: string) {
+  const reqId = ++permReqId;
   const userId = auth.session?.userId;
   if (!auth.isAuthenticated || !userId) {
     feedPermissions.value = [];
@@ -237,8 +267,10 @@ async function loadFeedPermissions(feedId: string) {
     const { data } = await apiClient.GET("/api/v1/rbac/effective-permissions", {
       params: { query: { userId, feedId } },
     });
+    if (reqId !== permReqId) return;
     feedPermissions.value = data?.effectivePermissions ?? [];
   } catch {
+    if (reqId !== permReqId) return;
     feedPermissions.value = [];
   }
 }
@@ -247,11 +279,37 @@ async function initFeed() {
   activeTab.value = "packages";
   page.value = 1;
   searchQuery.value = "";
+  errorMsg.value = null;
+  membersError.value = null;
+  tokensError.value = null;
+  feed.value = null;
+  packages.value = [];
+  totalPackages.value = 0;
+  virtualMembers.value = [];
+  memberSlugs.value = [];
+  allFeeds.value = [];
   newlyIssuedRawToken.value = null;
   tokens.value = [];
   tokensLoaded.value = false;
   feedPermissions.value = [];
+  linkHealth.value = null;
   await Promise.all([loadFeed(), loadPackages()]);
+}
+
+async function loadLinkHealth() {
+  const reqId = ++healthReqId;
+  try {
+    const { data, error } = await apiClient.GET(
+      "/api/v1/feeds/{feedSlug}/link-health",
+      {
+        params: { path: { feedSlug: feedSlug.value } },
+      },
+    );
+    if (reqId !== healthReqId) return;
+    if (!error && data) linkHealth.value = data;
+  } catch {
+    // Non-blocking: feed catalog remains usable when link health cannot be fetched
+  }
 }
 
 onMounted(() => {
@@ -272,12 +330,14 @@ watch(page, () => {
 });
 
 async function loadFeed() {
+  const reqId = ++feedReqId;
   loadingFeed.value = true;
   errorMsg.value = null;
   try {
     const { data, error } = await apiClient.GET("/api/v1/feeds/{feedSlug}", {
       params: { path: { feedSlug: feedSlug.value } },
     });
+    if (reqId !== feedReqId) return;
     if (error || !data) {
       errorMsg.value = formatApiError(error, t("feeds.loadFailed"));
       return;
@@ -296,12 +356,17 @@ async function loadFeed() {
       data.allowedAuthenticodeThumbprints ?? []
     ).join("\n");
     void loadFeedPermissions(data.id);
+    if (data.feedType !== "Virtual") void loadLinkHealth();
+  } catch (err) {
+    if (reqId !== feedReqId) return;
+    errorMsg.value = err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
-    loadingFeed.value = false;
+    if (reqId === feedReqId) loadingFeed.value = false;
   }
 }
 
 async function loadPackages() {
+  const reqId = ++packagesReqId;
   loadingPackages.value = true;
   try {
     const { data, error } = await apiClient.GET(
@@ -317,14 +382,18 @@ async function loadPackages() {
         },
       },
     );
+    if (reqId !== packagesReqId) return;
     if (error) {
       errorMsg.value = formatApiError(error);
       return;
     }
     packages.value = data?.items ?? [];
     totalPackages.value = Number(data?.totalCount ?? 0);
+  } catch (err) {
+    if (reqId !== packagesReqId) return;
+    errorMsg.value = err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
-    loadingPackages.value = false;
+    if (reqId === packagesReqId) loadingPackages.value = false;
   }
 }
 
@@ -347,7 +416,14 @@ function openPackage(pkg: PackageListItem) {
   );
 }
 
+function handlePackageRowSelect(event: Event, pkg: PackageListItem) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("a")) return;
+  openPackage(pkg);
+}
+
 async function loadTokens() {
+  const reqId = ++tokensReqId;
   loadingTokens.value = true;
   tokensError.value = null;
   try {
@@ -357,14 +433,21 @@ async function loadTokens() {
         params: { path: { feedSlug: feedSlug.value } },
       },
     );
+    if (reqId !== tokensReqId) return;
     if (error) {
       tokensError.value = formatApiError(error);
       return;
     }
     tokens.value = data ?? [];
+  } catch (err) {
+    if (reqId !== tokensReqId) return;
+    tokensError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
-    tokensLoaded.value = true;
-    loadingTokens.value = false;
+    if (reqId === tokensReqId) {
+      tokensLoaded.value = true;
+      loadingTokens.value = false;
+    }
   }
 }
 
@@ -411,6 +494,9 @@ async function handleIssueToken() {
       color: "success",
     });
     await loadTokens();
+  } catch (err) {
+    issueTokenError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
     issuingToken.value = false;
   }
@@ -448,6 +534,9 @@ async function handleRotateToken() {
       color: "success",
     });
     await loadTokens();
+  } catch (err) {
+    rotateError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
     rotating.value = false;
   }
@@ -476,12 +565,17 @@ async function confirmRevokeToken() {
       color: "success",
     });
     await loadTokens();
+  } catch (err) {
+    revokeTarget.value = null;
+    tokensError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
     revoking.value = false;
   }
 }
 
 async function loadVirtualMembers() {
+  const reqId = ++membersReqId;
   loadingMembers.value = true;
   membersError.value = null;
   try {
@@ -491,6 +585,7 @@ async function loadVirtualMembers() {
       }),
       apiClient.GET("/api/v1/feeds"),
     ]);
+    if (reqId !== membersReqId) return;
     if (membersRes.error) {
       membersError.value = formatApiError(membersRes.error);
       return;
@@ -498,8 +593,12 @@ async function loadVirtualMembers() {
     virtualMembers.value = membersRes.data ?? [];
     memberSlugs.value = virtualMembers.value.map((m) => m.targetFeedSlug);
     allFeeds.value = feedsRes.data ?? [];
+  } catch (err) {
+    if (reqId !== membersReqId) return;
+    membersError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
-    loadingMembers.value = false;
+    if (reqId === membersReqId) loadingMembers.value = false;
   }
 }
 
@@ -547,6 +646,9 @@ async function saveVirtualMembers() {
       color: "success",
     });
     await loadPackages();
+  } catch (err) {
+    membersError.value =
+      err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
     savingMembers.value = false;
   }
@@ -593,6 +695,8 @@ async function handleSaveSettings() {
       icon: "i-lucide-check",
       color: "success",
     });
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
     savingSettings.value = false;
   }
@@ -617,6 +721,9 @@ async function confirmDeleteFeed() {
       color: "success",
     });
     await router.push("/feeds");
+  } catch (err) {
+    deleteFeedOpen.value = false;
+    errorMsg.value = err instanceof Error ? err.message : t("feeds.loadFailed");
   } finally {
     deletingFeed.value = false;
   }
@@ -695,7 +802,7 @@ async function copyRawToken() {
             />
             <div
               v-else-if="feed"
-              class="hidden items-center gap-3 font-mono text-xs text-muted md:flex"
+              class="hidden shrink-0 items-center gap-3 whitespace-nowrap font-mono text-xs text-muted xl:flex"
             >
               <span>/s/{{ feedSlug }}/api</span>
               <span class="text-dimmed">·</span>
@@ -726,6 +833,58 @@ async function copyRawToken() {
               key="packages"
               class="space-y-4"
             >
+              <div
+                v-if="
+                  linkHealth && Number(linkHealth.externalInstallerCount) > 0
+                "
+                class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-default bg-elevated px-4 py-2.5 text-xs"
+              >
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <span class="font-medium text-highlighted">
+                    {{ t("linkHealth.summaryTitle") }}
+                  </span>
+                  <StatusDot
+                    tone="success"
+                    :label="
+                      t('linkHealth.healthyCount', {
+                        count: linkHealth.healthyCount,
+                      })
+                    "
+                  />
+                  <StatusDot
+                    v-if="Number(linkHealth.brokenCount) > 0"
+                    tone="error"
+                    :label="
+                      t('linkHealth.brokenCount', {
+                        count: linkHealth.brokenCount,
+                      })
+                    "
+                  />
+                  <StatusDot
+                    v-if="Number(linkHealth.hashDriftCount) > 0"
+                    tone="warning"
+                    :label="
+                      t('linkHealth.hashDriftCount', {
+                        count: linkHealth.hashDriftCount,
+                      })
+                    "
+                  />
+                  <StatusDot
+                    v-if="Number(linkHealth.unknownCount) > 0"
+                    tone="neutral"
+                    :label="
+                      t('linkHealth.unknownCount', {
+                        count: linkHealth.unknownCount,
+                      })
+                    "
+                  />
+                </div>
+                <span class="font-mono text-muted tabular-nums">
+                  {{ t("linkHealth.lastChecked") }}:
+                  {{ formatDateTime(linkHealth.lastCheckedAt, locale) }}
+                </span>
+              </div>
+
               <form
                 class="flex flex-wrap items-center justify-between gap-3"
                 @submit.prevent="submitSearch"
@@ -798,7 +957,9 @@ async function copyRawToken() {
                   :data="packages"
                   :columns="packageColumns"
                   :loading="loadingPackages"
-                  @select="(_e, row) => openPackage(row.original)"
+                  @select="
+                    (_e, row) => handlePackageRowSelect(_e, row.original)
+                  "
                 >
                   <template #defaultName-cell="{ row }">
                     <NuxtLink
@@ -975,6 +1136,23 @@ async function copyRawToken() {
                 </div>
               </UCard>
             </div>
+
+            <!-- Watchers Tab -->
+            <FeedsFeedWatchersTab
+              v-else-if="activeTab === 'watchers'"
+              key="watchers"
+              :feed-id="feed?.id ?? null"
+              :feed-slug="feedSlug"
+              :can-publish="canFullFeedPublish"
+            />
+
+            <!-- GitOps Tab -->
+            <FeedsFeedGitOpsTab
+              v-else-if="activeTab === 'gitops'"
+              key="gitops"
+              :feed-slug="feedSlug"
+              :can-publish="canFullFeedPublish"
+            />
 
             <!-- Tokens Tab -->
             <div

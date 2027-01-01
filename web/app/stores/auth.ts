@@ -47,6 +47,10 @@ export const useAuthStore = defineStore("auth", () => {
     hasGlobalPermission("system.webhooks.manage"),
   );
 
+  const canBrowseUpstream = computed(
+    () => session.value?.canBrowseUpstream === true,
+  );
+
   async function fetchSession(force = false): Promise<AuthMeResponse | null> {
     if (loaded.value && !force) return session.value;
     if (inflightSession && !force) return inflightSession;
@@ -134,6 +138,7 @@ export const useAuthStore = defineStore("auth", () => {
     canReadAudit,
     canManageAuditCheckpoints,
     canManageNotifications,
+    canBrowseUpstream,
     hasGlobalPermission,
     notifyFeedsChanged,
     fetchSession,

@@ -56,6 +56,14 @@ const navGroups = computed<NavigationMenuItem[][]>(() => {
     },
   ];
 
+  if (auth.canBrowseUpstream) {
+    registryItems.push({
+      label: t("nav.upstream"),
+      icon: "i-lucide-globe",
+      to: "/upstream",
+    });
+  }
+
   if (auth.isAuthenticated) {
     registryItems.push(
       {
@@ -124,6 +132,15 @@ const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
       to: "/feeds",
     },
   ];
+
+  if (auth.canBrowseUpstream) {
+    navCommands.push({
+      id: "nav-upstream",
+      label: t("nav.upstream"),
+      icon: "i-lucide-globe",
+      to: "/upstream",
+    });
+  }
 
   if (auth.isAuthenticated) {
     navCommands.push(
@@ -270,6 +287,7 @@ function toggleLocale() {
             icon="i-lucide-languages"
             :square="collapsed"
             :title="t('nav.switchLanguage')"
+            :aria-label="t('nav.switchLanguage')"
             @click="toggleLocale"
           >
             <span v-if="!collapsed" class="font-mono">
