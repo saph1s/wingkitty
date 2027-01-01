@@ -195,17 +195,29 @@ public static class ServiceCollectionExtensions
 
                 services.AddQuartz(q =>
                 {
+                    q.UseDefaultTimeZone(TimeZoneInfo.Utc);
+                    q.AddJobLogScope();
+                    q.AddJobTimeout(TimeSpan.FromMinutes(15));
+
+                    var startupDelay = TimeProvider.System.GetUtcNow().AddMinutes(2);
+
                     q.AddJob<ExpiredUploadCleanupJob>(opts => opts.WithIdentity(ExpiredUploadCleanupJob.Key));
                     q.AddTrigger(opts => opts
                         .ForJob(ExpiredUploadCleanupJob.Key)
                         .WithIdentity("ExpiredUploadCleanup-trigger", "Storage")
-                        .WithSimpleSchedule(s => s.WithIntervalInMinutes(30).RepeatForever()));
+                        .WithSimpleSchedule(s => s
+                            .WithInterval(TimeSpan.FromMinutes(30))
+                            .MeasureIntervalFromCompletion()
+                            .RepeatForever()));
 
                     q.AddJob<AuditCheckpointJob>(opts => opts.WithIdentity(AuditCheckpointJob.Key));
                     q.AddTrigger(opts => opts
                         .ForJob(AuditCheckpointJob.Key)
                         .WithIdentity("AuditCheckpoint-trigger", "Security")
-                        .WithSimpleSchedule(s => s.WithIntervalInHours(6).RepeatForever()));
+                        .WithSimpleSchedule(s => s
+                            .WithInterval(TimeSpan.FromHours(6))
+                            .MeasureIntervalFromCompletion()
+                            .RepeatForever()));
 
                     var syncIntervalHours = Math.Clamp(
                         configuration.GetValue<int?>("WingKitty:Upstream:SyncIntervalHours") ?? 12,
@@ -215,15 +227,21 @@ public static class ServiceCollectionExtensions
                     q.AddTrigger(opts => opts
                         .ForJob(UpstreamIndexSyncJob.Key)
                         .WithIdentity("UpstreamIndexSync-trigger", "Upstream")
-                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
-                        .WithSimpleSchedule(s => s.WithIntervalInHours(syncIntervalHours).RepeatForever()));
+                        .StartAt(startupDelay)
+                        .WithSimpleSchedule(s => s
+                            .WithInterval(TimeSpan.FromHours(syncIntervalHours))
+                            .MeasureIntervalFromCompletion()
+                            .RepeatForever()));
 
                     q.AddJob<WatcherPollingJob>(opts => opts.WithIdentity(WatcherPollingJob.Key));
                     q.AddTrigger(opts => opts
                         .ForJob(WatcherPollingJob.Key)
                         .WithIdentity("ReleaseWatcherPoll-trigger", "Upstream")
-                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
-                        .WithSimpleSchedule(s => s.WithIntervalInMinutes(15).RepeatForever()));
+                        .StartAt(startupDelay)
+                        .WithSimpleSchedule(s => s
+                            .WithInterval(TimeSpan.FromMinutes(15))
+                            .MeasureIntervalFromCompletion()
+                            .RepeatForever()));
 
                     var linkCheckHours = Math.Clamp(
                         configuration.GetValue<int?>("WingKitty:LinkHealth:CheckIntervalHours") ?? 6,
@@ -233,8 +251,11 @@ public static class ServiceCollectionExtensions
                     q.AddTrigger(opts => opts
                         .ForJob(LinkHealthCheckJob.Key)
                         .WithIdentity("LinkHealthCheck-trigger", "Upstream")
-                        .StartAt(DateBuilder.FutureDate(2, IntervalUnit.Minute))
-                        .WithSimpleSchedule(s => s.WithIntervalInHours(linkCheckHours).RepeatForever()));
+                        .StartAt(startupDelay)
+                        .WithSimpleSchedule(s => s
+                            .WithInterval(TimeSpan.FromHours(linkCheckHours))
+                            .MeasureIntervalFromCompletion()
+                            .RepeatForever()));
                 });
 
                 services.AddQuartzHostedService(opts => opts.WaitForJobsToComplete = true);

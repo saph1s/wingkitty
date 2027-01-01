@@ -4,15 +4,16 @@ using Quartz;
 namespace WingKitty.Core.Features.Uploads;
 
 [DisallowConcurrentExecution]
+[JobTimeout("00:05:00")]
 public sealed partial class ExpiredUploadCleanupJob(
     UploadService uploadService,
     ILogger<ExpiredUploadCleanupJob> logger) : IJob
 {
     public static readonly JobKey Key = new("ExpiredUploadCleanup", "Storage");
 
-    public async Task Execute(IJobExecutionContext context)
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
     {
-        var cleaned = await uploadService.CleanupExpiredSessionsAsync(context.CancellationToken);
+        var cleaned = await uploadService.CleanupExpiredSessionsAsync(cancellationToken);
         if (cleaned > 0)
             LogCleanedExpiredUploads(logger, cleaned);
     }
