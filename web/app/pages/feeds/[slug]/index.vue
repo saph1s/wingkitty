@@ -51,6 +51,7 @@ const loadingTokens = ref(false);
 const tokensLoaded = ref(false);
 const tokensError = ref<string | null>(null);
 const newlyIssuedRawToken = ref<string | null>(null);
+const newlyIssuedTokenId = ref<string | null>(null);
 
 const connectOpen = ref(false);
 const connectToken = ref<string | undefined>(undefined);
@@ -83,6 +84,7 @@ const deletingFeed = ref(false);
 
 const savingSettings = ref(false);
 const errorMsg = ref<string | null>(null);
+const savedSettingsSnapshot = ref("");
 
 const settingsForm = reactive({
   displayName: "",
@@ -96,6 +98,18 @@ const settingsForm = reactive({
   allowedCidrsText: "",
   allowedThumbprintsText: "",
 });
+
+const currentSettingsSnapshot = computed(() => JSON.stringify(settingsForm));
+const isSettingsDirty = computed(
+  () =>
+    !loadingFeed.value &&
+    savedSettingsSnapshot.value !== "" &&
+    currentSettingsSnapshot.value !== savedSettingsSnapshot.value,
+);
+
+function captureSettingsSnapshot() {
+  savedSettingsSnapshot.value = currentSettingsSnapshot.value;
+}
 
 const authModeOptions: FeedAuthMode[] = [
   "UrlToken",
@@ -289,6 +303,8 @@ async function initFeed() {
   memberSlugs.value = [];
   allFeeds.value = [];
   newlyIssuedRawToken.value = null;
+  newlyIssuedTokenId.value = null;
+  savedSettingsSnapshot.value = "";
   tokens.value = [];
   tokensLoaded.value = false;
   feedPermissions.value = [];
@@ -325,9 +341,23 @@ watch(activeTab, (tab) => {
   if (tab === "members") void loadVirtualMembers();
 });
 
+watch(tabs, (items) => {
+  if (!items.some((item) => item.value === activeTab.value)) {
+    activeTab.value = "packages";
+  }
+});
+
 watch(page, () => {
   void loadPackages();
 });
+
+function confirmLeaveIfSettingsDirty(): boolean {
+  if (!isSettingsDirty.value) return true;
+  return window.confirm(t("feeds.unsavedSettingsConfirm"));
+}
+
+onBeforeRouteLeave(() => confirmLeaveIfSettingsDirty());
+onBeforeRouteUpdate(() => confirmLeaveIfSettingsDirty());
 
 async function loadFeed() {
   const reqId = ++feedReqId;
@@ -355,6 +385,7 @@ async function loadFeed() {
     settingsForm.allowedThumbprintsText = (
       data.allowedAuthenticodeThumbprints ?? []
     ).join("\n");
+    captureSettingsSnapshot();
     void loadFeedPermissions(data.id);
     if (data.feedType !== "Virtual") void loadLinkHealth();
   } catch (err) {
@@ -486,6 +517,7 @@ async function handleIssueToken() {
       return;
     }
     newlyIssuedRawToken.value = data.rawToken;
+    newlyIssuedTokenId.value = data.token.id;
     newTokenName.value = "";
     issueTokenOpen.value = false;
     toast.add({
@@ -510,6 +542,14 @@ function openRotateModal(tok: FeedToken) {
 
 async function handleRotateToken() {
   if (!rotateTarget.value) return;
+  if (
+    !Number.isInteger(rotateGraceHours.value) ||
+    rotateGraceHours.value < 0 ||
+    rotateGraceHours.value > 2160
+  ) {
+    rotateError.value = t("feeds.graceHoursInvalid");
+    return;
+  }
   rotating.value = true;
   rotateError.value = null;
   try {
@@ -527,6 +567,7 @@ async function handleRotateToken() {
       return;
     }
     newlyIssuedRawToken.value = data.rawToken;
+    newlyIssuedTokenId.value = data.newToken.id;
     rotateTarget.value = null;
     toast.add({
       title: t("feeds.tokenRotated"),
@@ -544,19 +585,25 @@ async function handleRotateToken() {
 
 async function confirmRevokeToken() {
   if (!revokeTarget.value) return;
+  const revokedId = revokeTarget.value.id;
   revoking.value = true;
   try {
     const { error } = await apiClient.DELETE(
       "/api/v1/feeds/{feedSlug}/tokens/{tokenId}",
       {
         params: {
-          path: { feedSlug: feedSlug.value, tokenId: revokeTarget.value.id },
+          path: { feedSlug: feedSlug.value, tokenId: revokedId },
         },
       },
     );
     if (error) {
       tokensError.value = formatApiError(error);
+      revokeTarget.value = null;
       return;
+    }
+    if (newlyIssuedTokenId.value === revokedId) {
+      newlyIssuedRawToken.value = null;
+      newlyIssuedTokenId.value = null;
     }
     revokeTarget.value = null;
     toast.add({
@@ -589,6 +636,9 @@ async function loadVirtualMembers() {
     if (membersRes.error) {
       membersError.value = formatApiError(membersRes.error);
       return;
+    }
+    if (!feedsRes.response.ok || !feedsRes.data) {
+      membersError.value = t("feeds.loadFailed");
     }
     virtualMembers.value = membersRes.data ?? [];
     memberSlugs.value = virtualMembers.value.map((m) => m.targetFeedSlug);
@@ -689,6 +739,7 @@ async function handleSaveSettings() {
       return;
     }
     feed.value = data;
+    captureSettingsSnapshot();
     auth.notifyFeedsChanged();
     toast.add({
       title: t("feeds.settingsSaved"),
@@ -1220,6 +1271,18 @@ async function copyRawToken() {
                       >
                         {{ t("feeds.useInOnboarding") }}
                       </UButton>
+                      <UButton
+                        size="xs"
+                        variant="ghost"
+                        color="neutral"
+                        icon="i-lucide-x"
+                        @click="
+                          newlyIssuedRawToken = null;
+                          newlyIssuedTokenId = null;
+                        "
+                      >
+                        {{ t("feeds.dismiss") }}
+                      </UButton>
                     </div>
                   </div>
                 </template>
@@ -1310,7 +1373,11 @@ async function copyRawToken() {
             </div>
 
             <!-- Settings Tab -->
-            <div v-else key="settings" class="max-w-3xl space-y-6">
+            <div
+              v-else-if="activeTab === 'settings' && canManageFeed"
+              key="settings"
+              class="max-w-3xl space-y-6"
+            >
               <UCard :title="t('feeds.settingsTab')">
                 <div v-if="loadingFeed" class="space-y-4" aria-busy="true">
                   <div class="space-y-2">
@@ -1558,12 +1625,14 @@ async function copyRawToken() {
                 icon="i-lucide-circle-alert"
                 :description="rotateError"
               />
-              <UFormField :label="t('feeds.graceHours')">
+              <UFormField :label="t('feeds.graceHours')" required>
                 <UInput
                   v-model.number="rotateGraceHours"
                   type="number"
                   min="0"
                   max="2160"
+                  step="1"
+                  required
                   class="w-full font-mono tabular-nums"
                 />
               </UFormField>

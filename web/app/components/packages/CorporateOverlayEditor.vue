@@ -18,7 +18,6 @@ const props = defineProps<{
   feedSlug: string;
   packageIdentifier: string;
   selectedVersion: string | null;
-  versionStatus?: components["schemas"]["PackageVersionStatus"] | null;
   isImmutable?: boolean;
   publishedAt?: string | null;
   canReapply?: boolean;
@@ -38,6 +37,7 @@ const reapplying = ref(false);
 const deleting = ref(false);
 const deleteOpen = ref(false);
 const errorMsg = ref<string | null>(null);
+const loadError = ref<string | null>(null);
 const hasStoredOverlay = ref(false);
 const savedSnapshot = ref("");
 const preview = ref<CorporateOverlayPreview | null>(null);
@@ -333,7 +333,10 @@ async function loadOverlay() {
   const reqId = ++loadReqId;
   loading.value = true;
   errorMsg.value = null;
+  loadError.value = null;
+  hasStoredOverlay.value = false;
   preview.value = null;
+  populateForm(null);
   try {
     const { data, error } = await apiClient.GET(
       "/api/v1/feeds/{feedSlug}/packages/{packageIdentifier}/overlay",
@@ -348,14 +351,14 @@ async function loadOverlay() {
     );
     if (reqId !== loadReqId) return;
     if (error || !data) {
-      errorMsg.value = formatApiError(error, t("overlay.loadFailed"));
+      loadError.value = formatApiError(error, t("overlay.loadFailed"));
       return;
     }
     hasStoredOverlay.value = Boolean(data.overlay);
     populateForm(data.overlay);
   } catch (err) {
     if (reqId !== loadReqId) return;
-    errorMsg.value =
+    loadError.value =
       err instanceof Error ? err.message : t("overlay.loadFailed");
   } finally {
     if (reqId === loadReqId) loading.value = false;
@@ -363,6 +366,9 @@ async function loadOverlay() {
 }
 
 async function handlePreview() {
+  if (loadError.value) return;
+  const targetFeed = props.feedSlug;
+  const targetPackage = props.packageIdentifier;
   previewing.value = true;
   errorMsg.value = null;
   try {
@@ -372,8 +378,8 @@ async function handlePreview() {
       {
         params: {
           path: {
-            feedSlug: props.feedSlug,
-            packageIdentifier: props.packageIdentifier,
+            feedSlug: targetFeed,
+            packageIdentifier: targetPackage,
           },
         },
         body: {
@@ -382,20 +388,34 @@ async function handlePreview() {
         },
       },
     );
+    if (
+      props.feedSlug !== targetFeed ||
+      props.packageIdentifier !== targetPackage
+    ) {
+      return;
+    }
     if (error || !data) {
       errorMsg.value = formatApiError(error, t("overlay.previewFailed"));
       return;
     }
     preview.value = data;
   } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : t("overlay.previewFailed");
+    if (
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage
+    ) {
+      errorMsg.value =
+        err instanceof Error ? err.message : t("overlay.previewFailed");
+    }
   } finally {
     previewing.value = false;
   }
 }
 
 async function handleSave() {
+  if (loadError.value) return;
+  const targetFeed = props.feedSlug;
+  const targetPackage = props.packageIdentifier;
   saving.value = true;
   errorMsg.value = null;
   try {
@@ -409,36 +429,56 @@ async function handleSave() {
       {
         params: {
           path: {
-            feedSlug: props.feedSlug,
-            packageIdentifier: props.packageIdentifier,
+            feedSlug: targetFeed,
+            packageIdentifier: targetPackage,
           },
         },
         body: { overlay },
       },
     );
+    const sameTarget =
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage;
     if (error || !data) {
-      errorMsg.value = formatApiError(error, t("overlay.saveFailed"));
+      if (sameTarget) {
+        errorMsg.value = formatApiError(error, t("overlay.saveFailed"));
+      }
       return;
     }
-    hasStoredOverlay.value = Boolean(data.overlay);
-    populateForm(data.overlay);
+    if (sameTarget) {
+      hasStoredOverlay.value = Boolean(data.overlay);
+      populateForm(data.overlay);
+    }
     toast.add({
       title: t("overlay.savedToast"),
       icon: "i-lucide-check",
       color: "success",
     });
   } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : t("overlay.saveFailed");
+    if (
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage
+    ) {
+      errorMsg.value =
+        err instanceof Error ? err.message : t("overlay.saveFailed");
+    }
   } finally {
     saving.value = false;
   }
 }
 
 async function handleReapply() {
-  if (!props.selectedVersion || isDirty.value || isImmutableLocked.value) {
+  if (
+    loadError.value ||
+    !props.selectedVersion ||
+    isDirty.value ||
+    isImmutableLocked.value
+  ) {
     return;
   }
+  const targetFeed = props.feedSlug;
+  const targetPackage = props.packageIdentifier;
+  const targetVersion = props.selectedVersion;
   reapplying.value = true;
   errorMsg.value = null;
   try {
@@ -447,33 +487,46 @@ async function handleReapply() {
       {
         params: {
           path: {
-            feedSlug: props.feedSlug,
-            packageIdentifier: props.packageIdentifier,
+            feedSlug: targetFeed,
+            packageIdentifier: targetPackage,
           },
         },
-        body: { version: props.selectedVersion },
+        body: { version: targetVersion },
       },
     );
+    const sameTarget =
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage;
     if (error) {
-      errorMsg.value = formatApiError(error, t("overlay.reapplyFailed"));
+      if (sameTarget) {
+        errorMsg.value = formatApiError(error, t("overlay.reapplyFailed"));
+      }
       return;
     }
-    preview.value = null;
+    if (sameTarget) preview.value = null;
     toast.add({
-      title: t("overlay.reappliedToast", { version: props.selectedVersion }),
+      title: t("overlay.reappliedToast", { version: targetVersion }),
       icon: "i-lucide-layers",
       color: "success",
     });
-    emit("reapplied");
+    if (sameTarget) emit("reapplied");
   } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : t("overlay.reapplyFailed");
+    if (
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage
+    ) {
+      errorMsg.value =
+        err instanceof Error ? err.message : t("overlay.reapplyFailed");
+    }
   } finally {
     reapplying.value = false;
   }
 }
 
 async function confirmDelete() {
+  if (loadError.value) return;
+  const targetFeed = props.feedSlug;
+  const targetPackage = props.packageIdentifier;
   deleting.value = true;
   errorMsg.value = null;
   try {
@@ -482,21 +535,28 @@ async function confirmDelete() {
       {
         params: {
           path: {
-            feedSlug: props.feedSlug,
-            packageIdentifier: props.packageIdentifier,
+            feedSlug: targetFeed,
+            packageIdentifier: targetPackage,
           },
         },
       },
     );
+    const sameTarget =
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage;
     if (error) {
-      errorMsg.value = formatApiError(error, t("overlay.deleteFailed"));
+      if (sameTarget) {
+        errorMsg.value = formatApiError(error, t("overlay.deleteFailed"));
+      }
       deleteOpen.value = false;
       return;
     }
     deleteOpen.value = false;
-    hasStoredOverlay.value = false;
-    preview.value = null;
-    populateForm(null);
+    if (sameTarget) {
+      hasStoredOverlay.value = false;
+      preview.value = null;
+      populateForm(null);
+    }
     toast.add({
       title: t("overlay.deletedToast"),
       icon: "i-lucide-check",
@@ -504,12 +564,25 @@ async function confirmDelete() {
     });
   } catch (err) {
     deleteOpen.value = false;
-    errorMsg.value =
-      err instanceof Error ? err.message : t("overlay.deleteFailed");
+    if (
+      props.feedSlug === targetFeed &&
+      props.packageIdentifier === targetPackage
+    ) {
+      errorMsg.value =
+        err instanceof Error ? err.message : t("overlay.deleteFailed");
+    }
   } finally {
     deleting.value = false;
   }
 }
+
+function confirmLeaveIfDirty(): boolean {
+  if (!isDirty.value) return true;
+  return window.confirm(t("overlay.unsavedChangesConfirm"));
+}
+
+onBeforeRouteLeave(() => confirmLeaveIfDirty());
+onBeforeRouteUpdate(() => confirmLeaveIfDirty());
 
 onMounted(() => {
   void loadOverlay();
@@ -528,6 +601,10 @@ watch(
     preview.value = null;
   },
 );
+
+watch(currentSnapshot, () => {
+  if (preview.value) preview.value = null;
+});
 </script>
 
 <template>
@@ -557,6 +634,14 @@ watch(
     </div>
 
     <div v-else class="space-y-5">
+      <UAlert
+        v-if="loadError"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-circle-alert"
+        :description="loadError"
+      />
+
       <UAlert
         v-if="errorMsg"
         color="error"
@@ -779,7 +864,7 @@ watch(
 
       <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
         <UButton
-          v-if="hasStoredOverlay"
+          v-if="hasStoredOverlay && !loadError"
           size="sm"
           color="error"
           variant="ghost"
@@ -798,17 +883,25 @@ watch(
             color="neutral"
             icon="i-lucide-git-compare"
             :loading="previewing"
-            :disabled="isBusy"
+            :disabled="isBusy || Boolean(loadError)"
             @click="handlePreview"
           >
             {{ t("overlay.previewButton") }}
           </UButton>
           <UTooltip
-            v-if="hasStoredOverlay && props.selectedVersion && props.canReapply"
+            v-if="
+              hasStoredOverlay &&
+              !loadError &&
+              props.selectedVersion &&
+              props.canReapply
+            "
             :text="reapplyDisabledReason"
             :disabled="!reapplyDisabledReason"
           >
-            <span class="inline-flex" tabindex="0">
+            <span
+              class="inline-flex"
+              :tabindex="reapplyDisabledReason ? 0 : undefined"
+            >
               <UButton
                 size="sm"
                 variant="soft"
@@ -827,6 +920,7 @@ watch(
             </span>
           </UTooltip>
           <UButton
+            v-if="!loadError"
             size="sm"
             icon="i-lucide-save"
             :loading="saving"
@@ -858,8 +952,8 @@ watch(
           </div>
           <div class="flex flex-wrap gap-1">
             <UBadge
-              v-for="rule in preview.appliedRules"
-              :key="rule"
+              v-for="(rule, idx) in preview.appliedRules"
+              :key="`${rule}-${idx}`"
               size="xs"
               color="neutral"
               variant="subtle"

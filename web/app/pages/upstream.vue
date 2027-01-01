@@ -64,9 +64,15 @@ const writableFeeds = computed(() =>
   feeds.value.filter((f) => f.feedType !== "Virtual"),
 );
 
+function feedTypeLabel(type: FeedSummary["feedType"]): string {
+  if (type === "Mirror") return t("feeds.typeMirror");
+  if (type === "Virtual") return t("feeds.typeVirtual");
+  return t("feeds.typeHosted");
+}
+
 const feedSelectItems = computed(() =>
   writableFeeds.value.map((f) => ({
-    label: `${f.displayName} (${f.slug}) — ${f.feedType}`,
+    label: `${f.displayName} (${f.slug}) — ${feedTypeLabel(f.feedType)}`,
     value: f.slug,
   })),
 );
@@ -497,7 +503,10 @@ async function handleImport() {
                   :text="importBlockedHint"
                   :disabled="!importBlockedHint"
                 >
-                  <span class="inline-flex" tabindex="0">
+                  <span
+                    class="inline-flex"
+                    :tabindex="importBlockedHint ? 0 : undefined"
+                  >
                     <UButton
                       size="xs"
                       variant="soft"

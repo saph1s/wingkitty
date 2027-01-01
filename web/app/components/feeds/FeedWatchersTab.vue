@@ -41,6 +41,8 @@ const deleting = ref(false);
 
 let loadReqId = 0;
 let permReqId = 0;
+let regexReqId = 0;
+let permDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const form = reactive({
   packageIdentifier: "",
@@ -103,12 +105,45 @@ const canEnableAutoPublish = computed(
   () => Boolean(props.canPublish) || canPublishTargetPackage.value,
 );
 
+const duplicateWatcherPackage = computed(() => {
+  if (editingWatcherId.value) return false;
+  const candidate = form.packageIdentifier.trim().toLowerCase();
+  if (!candidate) return false;
+  return watchers.value.some(
+    (w) => w.packageIdentifier.toLowerCase() === candidate,
+  );
+});
+
 watch(
   () => form.clearSecret,
   (cleared) => {
     if (cleared) form.secretToken = "";
   },
 );
+
+watch(
+  () => [form.provider, form.sourceUrl, form.assetRegex],
+  () => {
+    regexReqId++;
+    testingRegex.value = false;
+    regexPreview.value = null;
+  },
+);
+
+watch(
+  () => form.packageIdentifier,
+  (pkgId) => {
+    if (!editorOpen.value || editingWatcherId.value) return;
+    if (permDebounceTimer) clearTimeout(permDebounceTimer);
+    permDebounceTimer = setTimeout(() => {
+      void checkPackagePublishPermission(pkgId);
+    }, 250);
+  },
+);
+
+onBeforeUnmount(() => {
+  if (permDebounceTimer) clearTimeout(permDebounceTimer);
+});
 
 async function checkPackagePublishPermission(packageId: string) {
   const reqId = ++permReqId;
@@ -164,6 +199,8 @@ async function loadWatchers() {
 }
 
 function openCreate() {
+  regexReqId++;
+  testingRegex.value = false;
   editingWatcherId.value = null;
   editingHasSecret.value = false;
   editingOriginalProvider.value = null;
@@ -184,6 +221,8 @@ function openCreate() {
 }
 
 function openEdit(w: WatcherDto) {
+  regexReqId++;
+  testingRegex.value = false;
   editingWatcherId.value = w.id;
   editingHasSecret.value = w.hasSecret;
   editingOriginalProvider.value = w.provider;
@@ -206,6 +245,7 @@ function openEdit(w: WatcherDto) {
 
 async function handleTestRegex() {
   if (!form.sourceUrl.trim()) return;
+  const reqId = ++regexReqId;
   testingRegex.value = true;
   editorError.value = null;
   regexPreview.value = null;
@@ -219,27 +259,39 @@ async function handleTestRegex() {
           assetRegex: form.assetRegex.trim() || null,
           secretToken: form.secretToken.trim() || null,
           feedSlug: props.feedSlug,
-          watcherId: editingWatcherId.value,
+          watcherId:
+            form.clearSecret || showSecretOriginWarning.value
+              ? null
+              : editingWatcherId.value,
           maxReleases: 5,
         },
       },
     );
+    if (reqId !== regexReqId) return;
     if (error || !data) {
       editorError.value = formatApiError(error, t("watchers.testFailed"));
       return;
     }
     regexPreview.value = data;
   } catch (err) {
+    if (reqId !== regexReqId) return;
     editorError.value =
       err instanceof Error ? err.message : t("watchers.testFailed");
   } finally {
-    testingRegex.value = false;
+    if (reqId === regexReqId) testingRegex.value = false;
   }
 }
 
 async function handleSave() {
+  if (duplicateWatcherPackage.value) {
+    editorError.value = t("watchers.duplicatePackageError");
+    return;
+  }
   saving.value = true;
   editorError.value = null;
+  if (form.autoPublish && !props.canPublish) {
+    await checkPackagePublishPermission(form.packageIdentifier);
+  }
   try {
     const { error } = await apiClient.PUT("/api/v1/feeds/{feedSlug}/watchers", {
       params: { path: { feedSlug: props.feedSlug } },
@@ -518,6 +570,14 @@ watch(
             :description="editorError"
           />
 
+          <UAlert
+            v-if="duplicateWatcherPackage"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-circle-alert"
+            :description="t('watchers.duplicatePackageError')"
+          />
+
           <div class="grid gap-4 sm:grid-cols-2">
             <UFormField
               :label="t('publish.packageIdentifier')"
@@ -605,8 +665,8 @@ watch(
                 <span class="text-muted">v{{ rel.version }}</span>
               </div>
               <div
-                v-for="asset in rel.assets"
-                :key="asset.name"
+                v-for="(asset, idx) in rel.assets"
+                :key="asset.downloadUrl || `${asset.name}-${idx}`"
                 class="flex items-center gap-2 font-mono"
                 :class="asset.matched ? 'text-success' : 'text-dimmed'"
               >
@@ -618,6 +678,14 @@ watch(
               </div>
             </div>
           </div>
+
+          <UAlert
+            v-if="duplicateWatcherPackage"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-circle-alert"
+            :description="t('watchers.duplicatePackageError')"
+          />
 
           <div class="grid gap-4 sm:grid-cols-2">
             <UFormField :label="t('watchers.colSchedule')" required>
@@ -681,7 +749,12 @@ watch(
         >
           {{ t("common.cancel") }}
         </UButton>
-        <UButton type="submit" form="watcher-editor-form" :loading="saving">
+        <UButton
+          type="submit"
+          form="watcher-editor-form"
+          :loading="saving"
+          :disabled="saving || duplicateWatcherPackage"
+        >
           {{ t("common.save") }}
         </UButton>
       </template>

@@ -10,6 +10,7 @@ export const useAuthStore = defineStore("auth", () => {
   const loading = ref(false);
   const feedsVersion = ref(0);
   let inflightSession: Promise<AuthMeResponse | null> | null = null;
+  let sessionReqId = 0;
 
   function notifyFeedsChanged() {
     feedsVersion.value++;
@@ -55,10 +56,12 @@ export const useAuthStore = defineStore("auth", () => {
     if (loaded.value && !force) return session.value;
     if (inflightSession && !force) return inflightSession;
 
+    const reqId = ++sessionReqId;
     loading.value = true;
     const request = (async () => {
       try {
         const { data, error } = await apiClient.GET("/api/v1/auth/me");
+        if (reqId !== sessionReqId) return session.value;
         if (!error && data) {
           session.value = data;
           loaded.value = true;
@@ -67,8 +70,10 @@ export const useAuthStore = defineStore("auth", () => {
       } catch {
         return session.value;
       } finally {
-        loading.value = false;
-        inflightSession = null;
+        if (reqId === sessionReqId) {
+          loading.value = false;
+          inflightSession = null;
+        }
       }
     })();
 
@@ -89,6 +94,9 @@ export const useAuthStore = defineStore("auth", () => {
         error: formatApiError(error, "Invalid credentials"),
       };
     }
+    sessionReqId++;
+    inflightSession = null;
+    loading.value = false;
     session.value = data;
     loaded.value = true;
     return { ok: true };
@@ -114,14 +122,25 @@ export const useAuthStore = defineStore("auth", () => {
         error: formatApiError(error, "Initial setup failed"),
       };
     }
+    sessionReqId++;
+    inflightSession = null;
+    loading.value = false;
     session.value = data;
     loaded.value = true;
     return { ok: true };
   }
 
   async function logout(): Promise<void> {
-    await apiClient.POST("/api/v1/auth/logout");
-    await fetchSession(true);
+    try {
+      await apiClient.POST("/api/v1/auth/logout");
+    } finally {
+      sessionReqId++;
+      inflightSession = null;
+      session.value = null;
+      loaded.value = false;
+      loading.value = false;
+      await fetchSession(true);
+    }
   }
 
   return {

@@ -75,6 +75,11 @@ let pkgReqId = 0;
 let verReqId = 0;
 let compareReqId = 0;
 let permReqId = 0;
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer);
+});
 
 useHead(() => ({
   title: detail.value?.defaultName ?? packageId.value,
@@ -237,13 +242,25 @@ onMounted(() => {
 });
 
 watch([feedSlug, packageId], () => {
+  pkgReqId++;
+  verReqId++;
+  compareReqId++;
+  permReqId++;
+  detail.value = null;
+  feed.value = null;
+  packagePermissions.value = [];
   selectedVersion.value = null;
   versionDetail.value = null;
+  compareVersion.value = "__none__";
+  compareManifestText.value = "";
+  linkHealthResults.value = {};
+  linkHealthNotice.value = null;
   void loadPackage();
 });
 
-async function loadPackage() {
+async function loadPackage(preserveLinkHealth = false) {
   const reqId = ++pkgReqId;
+  const previousVersion = selectedVersion.value;
   loading.value = true;
   errorMsg.value = null;
   try {
@@ -278,7 +295,10 @@ async function loadPackage() {
       selectedVersion.value = first;
     }
     if (selectedVersion.value) {
-      await loadVersion(selectedVersion.value);
+      await loadVersion(
+        selectedVersion.value,
+        preserveLinkHealth && selectedVersion.value === previousVersion,
+      );
     }
   } catch (err) {
     if (reqId !== pkgReqId) return;
@@ -289,13 +309,15 @@ async function loadPackage() {
   }
 }
 
-async function loadVersion(version: string) {
+async function loadVersion(version: string, preserveLinkHealth = false) {
   const reqId = ++verReqId;
   selectedVersion.value = version;
   compareVersion.value = "__none__";
   compareManifestText.value = "";
-  linkHealthResults.value = {};
-  linkHealthNotice.value = null;
+  if (!preserveLinkHealth) {
+    linkHealthResults.value = {};
+    linkHealthNotice.value = null;
+  }
   loadingVersion.value = true;
   try {
     const { data, error } = await apiClient.GET(
@@ -312,12 +334,14 @@ async function loadVersion(version: string) {
     );
     if (reqId !== verReqId) return;
     if (error || !data) {
+      versionDetail.value = null;
       errorMsg.value = formatApiError(error);
       return;
     }
     versionDetail.value = data;
   } catch (err) {
     if (reqId !== verReqId) return;
+    versionDetail.value = null;
     errorMsg.value =
       err instanceof Error ? err.message : t("packages.notFound");
   } finally {
@@ -628,7 +652,7 @@ async function handleCheckLinks() {
         icon: "i-lucide-shield-alert",
         color: "error",
       });
-      await loadPackage();
+      await loadPackage(true);
     } else if (hasDriftOrBroken) {
       toast.add({
         title: linkHealthNotice.value.text,
@@ -673,8 +697,10 @@ async function copyText(text: string, markCmd = false) {
   });
   if (ok && markCmd) {
     copiedCmd.value = true;
-    setTimeout(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       copiedCmd.value = false;
+      copyTimer = null;
     }, 1500);
   }
 }
@@ -731,7 +757,10 @@ async function copyText(text: string, markCmd = false) {
               "
               :disabled="!isSelfApprovalBlocked"
             >
-              <span class="inline-flex" tabindex="0">
+              <span
+                class="inline-flex"
+                :tabindex="isSelfApprovalBlocked ? 0 : undefined"
+              >
                 <UButton
                   size="sm"
                   color="success"
@@ -927,6 +956,9 @@ async function copyText(text: string, markCmd = false) {
                         <UIcon
                           v-if="ver.isPinned"
                           name="i-lucide-pin"
+                          role="img"
+                          :aria-label="t('packages.pinnedBadge')"
+                          :title="t('packages.pinnedBadge')"
                           class="size-3 shrink-0 text-primary"
                         />
                       </div>
@@ -1100,7 +1132,8 @@ async function copyText(text: string, markCmd = false) {
                     <template #sizeBytes-cell="{ row }">
                       <span class="font-mono text-xs text-default tabular-nums">
                         {{
-                          row.original.sizeBytes
+                          row.original.sizeBytes !== null &&
+                          row.original.sizeBytes !== undefined
                             ? formatBytes(row.original.sizeBytes)
                             : t("common.external")
                         }}
@@ -1233,7 +1266,6 @@ async function copyText(text: string, markCmd = false) {
                   :feed-slug="feedSlug"
                   :package-identifier="packageId"
                   :selected-version="selectedVersion"
-                  :version-status="versionDetail.status"
                   :is-immutable="Boolean(feed?.isImmutable)"
                   :published-at="versionDetail.publishedAt"
                   :can-reapply="canReapplyOverlay"

@@ -25,6 +25,7 @@ const errorMsg = ref<string | null>(null);
 const syncingId = ref<string | null>(null);
 const lastSyncMessages = ref<{
   hasErrors: boolean;
+  repoId: string;
   repoName: string;
   messages: string[];
 } | null>(null);
@@ -172,6 +173,10 @@ function openEdit(repo: GitOpsRepo) {
 }
 
 async function handleSave() {
+  if (!editingRepo.value && !form.webhookSecret.trim()) {
+    editorError.value = t("gitops.webhookSecretRequired");
+    return;
+  }
   saving.value = true;
   editorError.value = null;
   const body = {
@@ -237,6 +242,7 @@ async function syncNow(repo: GitOpsRepo) {
     if (data.messages.length > 0) {
       lastSyncMessages.value = {
         hasErrors,
+        repoId: repo.id,
         repoName: repo.name,
         messages: data.messages,
       };
@@ -261,13 +267,14 @@ async function syncNow(repo: GitOpsRepo) {
 
 async function confirmDelete() {
   if (!deleteTarget.value) return;
+  const deletedId = deleteTarget.value.id;
   deleting.value = true;
   try {
     const { error } = await apiClient.DELETE(
       "/api/v1/feeds/{feedSlug}/gitops/{repoId}",
       {
         params: {
-          path: { feedSlug: props.feedSlug, repoId: deleteTarget.value.id },
+          path: { feedSlug: props.feedSlug, repoId: deletedId },
         },
       },
     );
@@ -275,6 +282,9 @@ async function confirmDelete() {
       errorMsg.value = formatApiError(error, t("gitops.deleteFailed"));
       deleteTarget.value = null;
       return;
+    }
+    if (lastSyncMessages.value?.repoId === deletedId) {
+      lastSyncMessages.value = null;
     }
     deleteTarget.value = null;
     toast.add({
@@ -403,7 +413,7 @@ watch(
                   : "—"
               }}
             </div>
-            <div class="text-muted">
+            <div v-if="row.original.lastSyncedAt" class="text-muted">
               {{ formatDateTime(row.original.lastSyncedAt, locale) }}
             </div>
             <div
@@ -581,6 +591,12 @@ watch(
               :label="t('gitops.autoPublish')"
               :description="t('gitops.autoPublishDesc')"
             />
+            <p
+              v-if="!props.canPublish && editingRepo?.autoPublish"
+              class="text-xs text-muted"
+            >
+              {{ t("gitops.autoPublishEditHint") }}
+            </p>
             <USwitch
               v-if="editingRepo?.hasAccessToken"
               v-model="form.clearAccessToken"

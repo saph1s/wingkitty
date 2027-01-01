@@ -34,7 +34,10 @@ const toneClass = computed(() => {
     class="inline-flex items-center gap-1.5 text-xs font-medium"
     :class="[toneClass, mono ? 'font-mono' : '']"
   >
-    <span class="size-1.5 shrink-0 rounded-full bg-current" />
+    <span
+      aria-hidden="true"
+      class="size-1.5 shrink-0 rounded-full bg-current"
+    />
     <span v-if="label || $slots.default" class="truncate">
       <slot>{{ label }}</slot>
     </span>
